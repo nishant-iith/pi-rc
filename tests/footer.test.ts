@@ -71,7 +71,7 @@ test("cost includes assistant, tool, standalone usage, and summaries only once",
   ] as any), 0.5);
 });
 
-test("footer renders agreed layout and omits unset name/non-reasoning level", () => {
+test("footer leaves a blank row above its single status line and omits unset name/non-reasoning level", () => {
   const { events } = harness();
   let factory: any;
   let name: string | undefined = "Footer work";
@@ -84,14 +84,23 @@ test("footer renders agreed layout and omits unset name/non-reasoning level", ()
   };
   events.get("session_start")!({}, ctx);
   const component = factory({}, { fg: (_color: string, value: string) => value });
-  const [line] = component.render(140);
+  const lines = component.render(140);
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0], "", "Separate editor suggestions from the footer with one blank row");
+  const line = lines[1];
   assert.ok(line.startsWith("E:\\ • Footer work • ██"));
   assert.ok(line.endsWith("gpt-6.1-sol • medium • ($0.000)"));
   assert.equal(visibleWidth(line), 140);
+  for (const width of [0, 20, 80, 140]) {
+    const rendered = component.render(width);
+    assert.equal(rendered.length, 2);
+    assert.equal(rendered[0], "");
+    assert.ok(visibleWidth(rendered[1]) <= width);
+  }
   name = undefined;
   model.reasoning = false;
-  assert.ok(!component.render(140)[0].includes("medium"));
-  assert.ok(component.render(140)[0].startsWith("E:\\ • ██"));
+  assert.ok(!component.render(140)[1].includes("medium"));
+  assert.ok(component.render(140)[1].startsWith("E:\\ • ██"));
   factory = undefined;
   events.get("session_start")!({}, { ...ctx, mode: "print" });
   assert.equal(factory, undefined);

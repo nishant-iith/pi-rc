@@ -88,7 +88,7 @@ export default function (pi: ExtensionAPI) {
         const left = `${theme.fg("dim", prefix)} • ${meter}`;
         const thinking = model?.reasoning ? ` • ${pi.getThinkingLevel()}` : "";
         const right = theme.fg("dim", `${singleLine(model?.id ?? "no-model")}${thinking} • ($${cost.toFixed(3)})`);
-        return [layout(left, right, width)];
+        return ["", layout(left, right, width)];
       },
     }));
   });

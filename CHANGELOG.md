@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1
+
+- Add a blank row above the single-line footer to separate it from editor suggestions.
+
 ## 0.1.0
 
 Initial release.

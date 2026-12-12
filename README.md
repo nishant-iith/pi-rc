@@ -4,10 +4,8 @@ Dotfiles for Pi. A small native Pi package, not a harness fork or a configuratio
 
 ## Install
 
-Once this repository and its `v0.1.0` tag are published:
-
 ```sh
-pi install git:github.com/nishant-iith/pi-rc@v0.1.0
+pi install git:github.com/nishant-iith/pi-rc@v0.1.1
 ```
 
 For local development, run from a checkout:
@@ -25,7 +23,7 @@ Run `/reload` in an existing Pi session after installation. On the first online 
 E:\ • Session Name • ██░░░░░░░░░░░░░░░░░░ 10% (64k)             gpt-6.1-sol • medium • ($0.119)
 ```
 
-One line, with model, thinking level, and estimated cumulative session cost aligned right. Unnamed sessions omit the name; models without reasoning omit the thinking level. The left side truncates on narrow terminals. Unknown context usage after compaction shows `?%`, not a misleading zero.
+One status line, separated from the editor and its suggestions by a blank row, with model, thinking level, and estimated cumulative session cost aligned right. Unnamed sessions omit the name; models without reasoning omit the thinking level. The left side truncates on narrow terminals. Unknown context usage after compaction shows `?%`, not a misleading zero.
 
 Uses Pi's current theme and native context estimates. Hiding usage counters does not disable usage tracking. Cost is Pi's estimate, not necessarily your subscription bill.
 
