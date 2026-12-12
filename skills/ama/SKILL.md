@@ -21,7 +21,7 @@ Use `pi_rc_question` when available:
 
 1. Ask one concise question. If necessary, briefly explain what the answer changes.
 2. Normally supply **three or four concrete choices**: a **recommended first choice**, with a short reason and its important trade-off, plus **two or three genuine alternatives**. For genuinely binary decisions, two choices are enough; do not invent filler. Make the recommendation conditional on the user's stated goals, not your unstated preferences.
-3. Do not add a custom-answer choice yourself. The tool always adds **Type your own**, opens Pi's native text input for that choice, and marks the first supplied choice **Recommended**.
+3. Keep labels to a few words (ideally 2–5) and reasons under 10 words when possible. Put necessary context before the question; do not repeat "Recommended" or pack a whole plan into a choice. Do not add numbering or a custom-answer choice yourself. The tool adds **Type your own** and marks the first supplied choice **Recommended**. TUI uses Pi's question-example layout with an inline editor; RPC uses native select/input dialogs.
 4. Wait for the answer. Custom text has equal standing with listed choices; do not force it back into a predefined choice. Record the decision and ask the next question only if another consequential ambiguity remains. Resolve prerequisites before dependent questions.
 
 Do not implement a blocked decision while waiting. Read-only investigation is fine. A cancelled question is not agreement, approval, or acceptance of the recommendation: leave it unresolved and stop asking until the user resumes. If the user delegates a decision, choose within that delegation and state the assumption rather than demanding another answer.

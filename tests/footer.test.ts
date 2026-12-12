@@ -106,6 +106,41 @@ test("footer leaves a blank row above its single status line and omits unset nam
   assert.equal(factory, undefined);
 });
 
+test("footer preserves context figures before long paths and names, shortening the bar when needed", () => {
+  const { events, pi } = harness();
+  pi.getSettings = () => ({ compaction: { modelOverrides: { "p/gpt-6.1-sol": { reserveTokens: 269_600 } } } });
+  let factory: any;
+  let tokens: number | null = 46_848;
+  const ctx = {
+    mode: "tui",
+    model: { provider: "p", id: "gpt-6.1-sol", contextWindow: 500_000, reasoning: true },
+    sessionManager: {
+      getEntries: () => [],
+      getCwd: () => "E:\\Projects\\customer-portal\\frontend\\会話",
+      getSessionName: () => "Fix account settings and keyboard navigation",
+    },
+    getContextUsage: () => ({ tokens, contextWindow: 500_000 }),
+    ui: { setFooter: (value: any) => { factory = value; } },
+  };
+  events.get("session_start")!({}, ctx);
+  const component = factory({}, { fg: (_color: string, value: string) => value });
+  const right = "gpt-6.1-sol • medium • ($0.000)";
+  for (const [usage, figures] of [[46_848, "18.3% (256k)"], [null, "?% (256k)"], [512_000, "200% (256k)"]] as const) {
+    tokens = usage;
+    for (let width = 0; width <= 180; width++) {
+      const [gap, line] = component.render(width);
+      assert.equal(gap, "");
+      assert.ok(visibleWidth(line) <= width);
+      if (width >= 60) {
+        assert.ok(line.includes(figures), `Context figures missing at ${width} columns: ${line}`);
+        assert.ok(line.endsWith(right));
+      }
+    }
+  }
+  tokens = 46_848;
+  assert.ok(component.render(80)[1].includes("████░░░░░░░░░░░░░░░░ 18.3% (256k)"));
+});
+
 test("context command supports BOM settings, direct and picker selection, cancellation, and capped budgets", async () => {
   const directory = await mkdtemp(join(tmpdir(), "pi-rc-test-"));
   const previous = process.env.PI_CODING_AGENT_DIR;
@@ -146,7 +181,7 @@ test("context command supports BOM settings, direct and picker selection, cancel
     ctx.ui.select = async (title, options) => {
       assert.match(title, /current budget: 64k/);
       assert.deepEqual(options, [
-        "precise — 64k • compact >57.6k",
+        "precise — 64k • compact >57.6k • active",
         "medium — 128k • compact >115.2k",
         "large — 256k • compact >230.4k",
         "xlarge — 500k (model maximum) • compact >450k",
@@ -182,6 +217,79 @@ test("context command supports BOM settings, direct and picker selection, cancel
   } finally {
     if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previous;
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("active context choices do not rewrite settings or backups, but disabled or differing settings are repaired", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-rc-context-noop-"));
+  const path = join(directory, "settings.json");
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = directory;
+  try {
+    const settings = { theme: "light", compaction: { enabled: true, modelOverrides: {
+      "p/m": { reserveTokens: 269_600, keepRecentTokens: 20_000 },
+    } } };
+    const original = "\uFEFF" + JSON.stringify(settings);
+    await writeFile(path, original);
+    await writeFile(path + ".pi-rc.bak", "Keep the existing backup");
+    const { commands, pi } = harness();
+    pi.getSettings = () => settings;
+    let reloads = 0;
+    const notices: string[] = [];
+    const ctx = {
+      hasUI: true, cwd: directory, isProjectTrusted: () => false,
+      model: { provider: "p", id: "m", contextWindow: 500_000 },
+      waitForIdle: async () => {}, reload: async () => { reloads++; },
+      ui: {
+        notify: (message: string) => notices.push(message),
+        select: async (_title: string, choices: string[]) => {
+          assert.deepEqual(choices, [
+            "large — 256k • compact >230.4k • active",
+            "precise — 64k • compact >57.6k",
+            "medium — 128k • compact >115.2k",
+            "xlarge — 500k (model maximum) • compact >450k",
+          ]);
+          return choices[0]; // Native Enter accepts the first row without navigation.
+        },
+      },
+    };
+    await commands.get("context").handler("large", ctx);
+    await commands.get("context").handler("", ctx);
+    assert.equal(reloads, 0);
+    assert.equal(await readFile(path, "utf8"), original);
+    assert.equal(await readFile(path + ".pi-rc.bak", "utf8"), "Keep the existing backup");
+    assert.equal(notices.length, 2);
+    assert.ok(notices.every((message) => message.includes("Already using large: 256k")));
+    assert.equal(lockfile.checkSync(path, { realpath: false }), false);
+
+    // The live prompt can be stale; compare the latest locked settings before skipping a write.
+    await writeFile(path, JSON.stringify({ ...settings, compaction: { ...settings.compaction, enabled: false } }));
+    await commands.get("context").handler("large", ctx);
+    assert.equal(reloads, 1);
+    assert.equal(JSON.parse(await readFile(path, "utf8")).compaction.enabled, true);
+    await writeFile(path, JSON.stringify({ ...settings, compaction: { ...settings.compaction, modelOverrides: {
+      "p/m": { reserveTokens: 269_600, keepRecentTokens: 5_000 },
+    } } }));
+    await commands.get("context").handler("large", ctx);
+    assert.equal(reloads, 2);
+    assert.equal(JSON.parse(await readFile(path, "utf8")).compaction.modelOverrides["p/m"].keepRecentTokens, 20_000);
+
+    ctx.model.contextWindow = 32_000;
+    await commands.get("context").handler("precise", ctx);
+    const capped = await readFile(path, "utf8");
+    const cappedBackup = await readFile(path + ".pi-rc.bak", "utf8");
+    pi.getSettings = () => JSON.parse(capped);
+    ctx.ui.select = async (_title, choices) => {
+      assert.equal(choices.filter((choice) => choice.endsWith(" • active")).length, 4, "All capped aliases match the active settings");
+      return choices[3];
+    };
+    await commands.get("context").handler("", ctx);
+    assert.equal(reloads, 3, "Choosing an equivalent capped profile must not reload");
+    assert.equal(await readFile(path, "utf8"), capped);
+    assert.equal(await readFile(path + ".pi-rc.bak", "utf8"), cappedBackup);
+  } finally {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous;
     await rm(directory, { recursive: true, force: true });
   }
 });

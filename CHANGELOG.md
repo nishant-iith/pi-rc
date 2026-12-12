@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.2
+
+- Preserve context figures before long path/session labels; shorten the meter bar when terminal space is limited.
+- Use Pi's official question-example layout in TUI: numbered labels, separate muted reasons, and inline custom answers. Keep native select/input for RPC, without number prefixes; displayed navigation hints identify the actual keys.
+- Guide concise question labels/reasons and avoid duplicate recommendation text; preserve cancellation, abort cleanup, and editor focus.
+- Show native package-update progress and name unavailable upstream skills/references with recovery guidance, including first-time offline setup.
+- List marked active context choices first so Enter preserves them, and avoid rewriting settings/backups or reloading unchanged profiles, including equivalent capped profiles.
+- Combine startup failures, missing skills/executables, and recovery guidance into one warning while retaining per-source causes.
+
 ## 0.1.1
 
 - Add a blank row above the single-line footer to separate it from editor suggestions.

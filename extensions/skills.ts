@@ -36,15 +36,22 @@ export default function (pi: ExtensionAPI) {
     const npmCommand = [...(settings.getNpmCommand() ?? ["npm"]), "--ignore-scripts"];
     const manager = new DefaultPackageManager({ cwd: ctx.cwd, agentDir, settingsManager: settings, commandOutput: "capture" });
     const warn = (message: string) => ctx.hasUI ? ctx.ui.notify(message, "warning") : console.error(`[pi-rc] ${message}`);
+    const failures: string[] = [];
     const offline = /^(1|true|yes)$/i.test(process.env.PI_OFFLINE ?? "");
+    const progress = (message?: string) => {
+      if (ctx.hasUI) ctx.ui.setWidget("pi-rc-skills", message ? [`Skills: ${message}`] : undefined);
+    };
     const lockPath = join(agentDir, "pi-rc-skills");
     mkdirSync(lockPath, { recursive: true });
     let release: (() => Promise<void>) | undefined;
     try {
+      progress(offline ? "Using installed copies (offline)…" : "Checking updates…");
       // Serialize our startup writers; never hold Pi's settings lock across network work.
       release = await lockfile.lock(lockPath, { retries: { retries: 20, factor: 1, minTimeout: 100, maxTimeout: 100 } });
       await settings.reload();
       for (const entry of skillPackages) {
+        progress(`${offline ? "Using installed" : "Checking"} ${entry.source}`);
+        manager.setProgressCallback(({ action }) => progress(`${action}: ${entry.source}`));
         settings.applyOverrides({ npmCommand }); // reload() intentionally drops transient overrides.
         const configured = [...(settings.getGlobalSettings().packages ?? []), ...(settings.getProjectSettings().packages ?? [])];
         try {
@@ -56,12 +63,14 @@ export default function (pi: ExtensionAPI) {
             await settings.reload();
           }
         } catch (error) {
-          warn(`Could not install/update ${entry.source}; using installed files if available. ${error instanceof Error ? error.message : String(error)}`);
+          failures.push(`${entry.source}: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
     } catch (error) {
-      warn(`Skill updates skipped; using installed files if available. ${error instanceof Error ? error.message : String(error)}`);
+      failures.push(`Skill updates skipped: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
+      manager.setProgressCallback(undefined);
+      progress();
       if (release) await release();
     }
 
@@ -75,30 +84,47 @@ export default function (pi: ExtensionAPI) {
     if (ctx.isProjectTrusted()) isolated.setProjectPackages(selected(settings.getProjectSettings().packages ?? []));
     // Resolve only our selected sources, honoring their existing filters and pins. Never retry other packages.
     const paths = await new DefaultPackageManager({ cwd: ctx.cwd, agentDir, settingsManager: isolated, commandOutput: "capture" })
-      .resolve(async () => "skip");
+      .resolve(async () => "skip").catch((error) => {
+        failures.push(`Could not discover upstream skills: ${error instanceof Error ? error.message : String(error)}`);
+        return { skills: [] };
+      });
     const find = (path: string) => paths.skills.find((resource) => resource.metadata.origin === "package" &&
       resource.metadata.packageRoot && resolve(resource.path) === resolve(resource.metadata.packageRoot, path));
     const lines = [
       "Before following one of the skills below, including an explicit /skill: command, read its local integration rules. Those scoped rules take precedence over upstream where they differ. This index does not activate a skill or require reading rules for unrelated tasks.",
     ];
     const skillPaths: string[] = [];
+    const missing: string[] = [];
     for (const [name, path] of [
       ["ponytail", "skills/ponytail/SKILL.md"],
       ["ponytail-review", "skills/ponytail-review/SKILL.md"],
       ["playwright-cli", "skills/playwright-cli/SKILL.md"],
     ]) {
       const resource = find(path);
-      if (!resource?.enabled || !existsSync(resource.path)) continue;
+      if (resource?.enabled === false) continue;
+      if (!resource || !existsSync(resource.path)) {
+        missing.push(name);
+        continue;
+      }
       skillPaths.push(resource.path);
       lines.push(`- ${name}: read ${JSON.stringify(fileURLToPath(new URL(`../rules/${name}.md`, import.meta.url)).replaceAll("\\", "/"))}.`);
       if (name === "playwright-cli") {
         const cli = join(resource.metadata.packageRoot!, "playwright-cli.js").replaceAll("\\", "/");
         if (existsSync(cli)) lines.push(`  Package-local CLI command for bash: node '${cli.replaceAll("'", "'\\''")}'. Keep the user's working directory.`);
-        else warn("The installed Playwright CLI entry point is missing. Do not use a global or npx fallback.");
+        else missing.push("playwright-cli executable (no global or npx fallback)");
       }
     }
     const grilling = find("skills/productivity/grilling/SKILL.md");
     if (grilling && existsSync(grilling.path)) lines.push(`- AMA's optional deeper-grilling reference: ${JSON.stringify(grilling.path.replaceAll("\\", "/"))}. It is not a separate enabled skill.`);
+    else missing.push("AMA grilling reference");
+    if (failures.length || missing.length) {
+      const availability = missing.length
+        ? `Unavailable: ${missing.join(", ")}. AMA clarification remains available.`
+        : "Using installed copies; enabled skills and references remain available.";
+      const recovery = offline ? "Offline: unset PI_OFFLINE, then /reload when online."
+        : "Retry /reload once package access is restored.";
+      warn([...failures, availability, recovery].join("\n"));
+    }
     references = lines.join("\n");
     return { skillPaths };
   });

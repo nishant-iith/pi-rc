@@ -55,6 +55,7 @@ async function fixture() {
   const warnings: string[] = [];
   const installs: string[] = [];
   const updates: string[] = [];
+  const widgets: { key: string; lines: string[] | undefined }[] = [];
   const paths = [join(directory, "git/github.com/DietrichGebert/ponytail"), join(directory, "npm/node_modules/@playwright/cli"), join(directory, "git/github.com/mattpocock/skills")];
   const originals = new Map<string, string>();
   const install = mock.method(DefaultPackageManager.prototype, "install", async function (source: string) {
@@ -62,6 +63,9 @@ async function fixture() {
     assert.equal((this as any).settingsManager.getNpmCommand().at(-1), "--ignore-scripts");
     const index = skillPackages.findIndex((entry) => entry.source === source);
     assert.notEqual(index, -1, "never install an unrelated source");
+    assert.ok(widgets.at(-1)?.lines?.[0].includes(source), "Show which source is being installed before waiting");
+    (this as any).emitProgress({ type: "start", action: "clone", source });
+    assert.match(widgets.at(-1)?.lines?.[0] ?? "", /clone/i, "Use native package-manager progress");
     const packageRoot = paths[index];
     const skills = index === 0 ? ["skills/ponytail/SKILL.md", "skills/ponytail-review/SKILL.md", "skills/unwanted/SKILL.md"]
       : index === 1 ? ["skills/playwright-cli/SKILL.md"] : ["skills/productivity/grilling/SKILL.md", "skills/engineering/unwanted/SKILL.md"];
@@ -77,14 +81,20 @@ async function fixture() {
       originals.set(path, body);
     }
     if (index === 1) await writeFile(join(packageRoot, "playwright-cli.js"), "// CLI fixture; never executed\n");
+    (this as any).emitProgress({ type: "complete", action: "clone", source });
   });
   const update = mock.method(DefaultPackageManager.prototype, "update", async function (source?: string) {
     assert.ok(source && skillPackages.some((entry) => entry.source === source), "never update all or unrelated packages");
     assert.equal((this as any).settingsManager.getNpmCommand().at(-1), "--ignore-scripts");
+    assert.ok(widgets.at(-1)?.lines?.[0].includes(source!), "Show which source is being checked before waiting");
     updates.push(source!);
   });
-  const ctx = { cwd: directory, hasUI: true, isProjectTrusted: () => false, ui: { notify: (message: string) => warnings.push(message) } };
-  const start = async () => {
+  const ctx = { cwd: directory, hasUI: true, isProjectTrusted: () => false, ui: {
+    notify: (message: string) => warnings.push(message),
+    setWidget: (key: string, lines: string[] | undefined) => widgets.push({ key, lines }),
+  } };
+  const start = async (hasUI = true) => {
+    ctx.hasUI = hasUI;
     const handlers = new Map<string, Function>();
     extension({ on: (event: string, handler: Function) => handlers.set(event, handler) } as any);
     const result = await handlers.get("resources_discover")!({ reason: "startup" }, ctx);
@@ -100,7 +110,7 @@ async function fixture() {
     if (previousOffline === undefined) delete process.env.PI_OFFLINE; else process.env.PI_OFFLINE = previousOffline;
     await rm(directory, { recursive: true, force: true });
   };
-  return { directory, paths, originals, installs, updates, warnings, install, update, start, close };
+  return { directory, paths, originals, installs, updates, warnings, widgets, install, update, start, close };
 }
 
 test("startup installs three independent permanent sources and discovers exactly the four default skills", async () => {
@@ -124,6 +134,8 @@ test("startup installs three independent permanent sources and discovers exactly
     assert.ok(result.index.includes("grilling"));
     for (const [path, body] of f.originals) assert.equal(await readFile(path, "utf8"), body);
     assert.deepEqual(f.warnings, []);
+    assert.equal(f.widgets.at(-1)?.lines, undefined, "Remove progress when checks finish");
+    assert.ok(f.widgets.every((widget) => widget.key === "pi-rc-skills"), "Only manage our own widget");
     assert.ok(!existsSync(join(f.directory, "pi-rc-skills.lock")));
   } finally { await f.close(); }
 });
@@ -155,11 +167,19 @@ test("offline startups do not install or update, and existing independent skills
     process.env.PI_OFFLINE = "1";
     assert.deepEqual((await f.start()).skillPaths, []);
     assert.deepEqual(f.installs, []); assert.deepEqual(f.updates, []);
+    assert.equal(f.warnings.length, 1);
+    for (const name of ["ponytail", "ponytail-review", "playwright-cli", "grilling"]) assert.ok(f.warnings[0].includes(name));
+    assert.match(f.warnings[0], /offline/i);
+    assert.match(f.warnings[0], /\/reload/);
+    assert.match(f.warnings[0], /AMA clarification remains available/);
+    assert.equal(f.widgets.at(-1)?.lines, undefined);
+    f.warnings.length = 0;
     delete process.env.PI_OFFLINE;
     await f.start();
     process.env.PI_OFFLINE = "yes";
     assert.equal((await f.start()).skillPaths.length, 3);
     assert.equal(f.installs.length, 3); assert.deepEqual(f.updates, []);
+    assert.deepEqual(f.warnings, [], "Installed offline copies do not need a warning");
   } finally { await f.close(); }
 });
 
@@ -169,7 +189,12 @@ test("failed updates warn, retain installed source files, and release the startu
     await f.start();
     f.update.mock.mockImplementation(async () => { throw new Error("Network unavailable"); });
     assert.equal((await f.start()).skillPaths.length, 3);
-    assert.equal(f.warnings.length, 3);
+    assert.equal(f.warnings.length, 1);
+    for (const entry of skillPackages) assert.ok(f.warnings[0].includes(entry.source));
+    assert.match(f.warnings[0], /Network unavailable/);
+    assert.match(f.warnings[0], /Using installed copies/);
+    assert.equal(f.warnings[0].match(/\/reload/g)?.length, 1, "Give one recovery action");
+    assert.equal(f.widgets.at(-1)?.lines, undefined, "Clear progress even when updates fail");
     for (const [path, body] of f.originals) assert.equal(await readFile(path, "utf8"), body);
     assert.ok(!existsSync(join(f.directory, "pi-rc-skills.lock")));
   } finally { await f.close(); }
@@ -184,9 +209,71 @@ test("failed first-time installs do not register unusable packages or change exi
     f.install.mock.mockImplementation(async () => { throw new Error("Registry unavailable"); });
     assert.deepEqual((await f.start()).skillPaths, []);
     assert.equal(await readFile(path, "utf8"), original);
-    assert.equal(f.warnings.length, 3);
+    assert.equal(f.warnings.length, 1);
+    for (const entry of skillPackages) assert.ok(f.warnings[0].includes(entry.source));
+    assert.match(f.warnings[0], /Registry unavailable/);
+    assert.equal(f.warnings[0].match(/\/reload/g)?.length, 1);
+    assert.match(f.warnings.at(-1)!, /Unavailable/);
+    assert.match(f.warnings.at(-1)!, /\/reload/);
+    assert.equal(f.widgets.at(-1)?.lines, undefined);
     assert.ok(!existsSync(join(f.directory, "pi-rc-skills.lock")));
   } finally { await f.close(); }
+});
+
+test("missing upstream skill files are reported by name with a recovery action", async () => {
+  const f = await fixture();
+  try {
+    await f.start();
+    process.env.PI_OFFLINE = "1";
+    await rm(join(f.paths[1], "skills/playwright-cli/SKILL.md"));
+    assert.equal((await f.start()).skillPaths.length, 2);
+    assert.equal(f.warnings.length, 1);
+    assert.match(f.warnings[0], /Unavailable: playwright-cli/);
+    assert.ok(!f.warnings[0].includes("Unavailable: ponytail"));
+    assert.equal(f.widgets.at(-1)?.lines, undefined);
+  } finally { await f.close(); }
+});
+
+test("missing CLI and update errors share one warning without unsafe fallback commands", async () => {
+  const f = await fixture();
+  try {
+    await f.start();
+    await rm(join(f.paths[1], "playwright-cli.js"));
+    f.update.mock.mockImplementation(async () => { throw new Error("Network unavailable"); });
+    assert.equal((await f.start()).skillPaths.length, 3);
+    assert.equal(f.warnings.length, 1);
+    assert.match(f.warnings[0], /playwright-cli executable/);
+    assert.match(f.warnings[0], /Network unavailable/);
+    assert.match(f.warnings[0], /no global or npx fallback/);
+    assert.equal(f.warnings[0].match(/\/reload/g)?.length, 1);
+    assert.equal(f.widgets.at(-1)?.lines, undefined);
+  } finally { await f.close(); }
+});
+
+test("resource-discovery failures retain their cause in the combined recovery warning", async () => {
+  const f = await fixture();
+  const resolution = mock.method(DefaultPackageManager.prototype, "resolve", async () => { throw new Error("Resource metadata unavailable"); });
+  try {
+    assert.deepEqual((await f.start()).skillPaths, []);
+    assert.equal(f.warnings.length, 1);
+    assert.match(f.warnings[0], /Resource metadata unavailable/);
+    assert.match(f.warnings[0], /Unavailable/);
+    assert.equal(f.widgets.at(-1)?.lines, undefined);
+  } finally { resolution.mock.restore(); await f.close(); }
+});
+
+test("non-interactive startup sends one combined warning to stderr and never draws widgets", async () => {
+  const f = await fixture();
+  const output = mock.method(console, "error", () => {});
+  try {
+    f.install.mock.mockImplementation(async () => { throw new Error("Network unavailable"); });
+    assert.deepEqual((await f.start(false)).skillPaths, []);
+    assert.equal(output.mock.callCount(), 1);
+    assert.match(output.mock.calls[0].arguments[0], /Network unavailable/);
+    assert.match(output.mock.calls[0].arguments[0], /Unavailable/);
+    assert.deepEqual(f.widgets, []);
+    assert.deepEqual(f.warnings, []);
+  } finally { output.mock.restore(); await f.close(); }
 });
 
 test("AMA includes requested grilling; our focused safety and testing additions stay in local rule files", () => {

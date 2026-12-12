@@ -84,10 +84,14 @@ export default function (pi: ExtensionAPI) {
         const name = ctx.sessionManager.getSessionName();
         const location = singleLine(ctx.sessionManager.getCwd());
         const prefix = name ? `${location} • ${singleLine(name)}` : location;
-        const meter = theme.fg(color, contextMeter(tokens, budget));
-        const left = `${theme.fg("dim", prefix)} • ${meter}`;
         const thinking = model?.reasoning ? ` • ${pi.getThinkingLevel()}` : "";
         const right = theme.fg("dim", `${singleLine(model?.id ?? "no-model")}${thinking} • ($${cost.toFixed(3)})`);
+        // Reserve context figures before spending columns on the bar and location/session labels.
+        const available = Math.max(0, width - visibleWidth(right) - 2);
+        const cells = Math.max(0, Math.min(20, available - visibleWidth(contextMeter(tokens, budget, 0))));
+        const meter = theme.fg(color, contextMeter(tokens, budget, cells));
+        const prefixWidth = available - visibleWidth(meter) - 3;
+        const left = prefixWidth > 0 ? `${theme.fg("dim", truncateToWidth(prefix, prefixWidth))} • ${meter}` : meter;
         return ["", layout(left, right, width)];
       },
     }));
@@ -124,16 +128,21 @@ export default function (pi: ExtensionAPI) {
         return;
       }
       if (!profile) {
-        const current = contextBudget(pi.getSettings(), model.provider, model.id, model.contextWindow);
+        const settings = pi.getSettings();
+        const current = contextBudget(settings, model.provider, model.id, model.contextWindow);
+        const override = settings.compaction?.modelOverrides?.[key];
         const choices = (Object.keys(profiles) as Profile[]).map((name) => {
-          const { budget } = profileSettings(name, model.contextWindow);
+          const { budget, reserveTokens, keepRecentTokens } = profileSettings(name, model.contextWindow);
+          const active = settings.compaction?.enabled !== false && override?.reserveTokens === reserveTokens &&
+            override?.keepRecentTokens === keepRecentTokens;
           const qualifier = name === "xlarge" ? " (model maximum)"
             : budget < profiles[name] ? ` (capped from ${formatTokens(profiles[name])})` : "";
           return {
             name,
-            label: `${name} — ${formatTokens(budget)}${qualifier} • compact >${formatTokens(Math.floor(budget * 0.9))}`,
+            active,
+            label: `${name} — ${formatTokens(budget)}${qualifier} • compact >${formatTokens(Math.floor(budget * 0.9))}${active ? " • active" : ""}`,
           };
-        });
+        }).sort((a, b) => Number(b.active) - Number(a.active));
         const selected = await ctx.ui.select(
           `Context profile — ${singleLine(model.id)} • current budget: ${formatTokens(current)}`,
           choices.map((choice) => choice.label),
@@ -143,7 +152,12 @@ export default function (pi: ExtensionAPI) {
         profile = choice.name;
       }
       const { budget, reserveTokens, keepRecentTokens } = profileSettings(profile, model.contextWindow);
+      let changed = false;
       await updateSettings(join(getAgentDir(), "settings.json"), (settings) => {
+        const override = settings.compaction?.modelOverrides?.[key];
+        if (settings.compaction?.enabled !== false && override?.reserveTokens === reserveTokens &&
+            override?.keepRecentTokens === keepRecentTokens) return false;
+        changed = true;
         settings.compaction = {
           ...settings.compaction,
           enabled: true,
@@ -153,6 +167,10 @@ export default function (pi: ExtensionAPI) {
           },
         };
       });
+      if (!changed) {
+        ctx.ui.notify(`Already using ${profile}: ${formatTokens(budget)} context.`, "info");
+        return;
+      }
       ctx.ui.notify(`${profile}: ${formatTokens(budget)} context; native compaction above ${formatTokens(Math.floor(budget * 0.9))}. Reloading.`, "info");
       await ctx.reload();
       return;

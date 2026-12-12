@@ -13,7 +13,7 @@ pi install npm:pi-rc@latest
 Alternatively, install the pinned GitHub release instead—do not install both:
 
 ```sh
-pi install git:github.com/nishant-iith/pi-rc@v0.1.1
+pi install git:github.com/nishant-iith/pi-rc@v0.1.2
 ```
 
 For local development, run from a checkout:
@@ -31,13 +31,13 @@ Run `/reload` in an existing Pi session after installation. On the first online 
 E:\ • Session Name • ██░░░░░░░░░░░░░░░░░░ 10% (64k)             gpt-6.1-sol • medium • ($0.119)
 ```
 
-One status line, separated from the editor and its suggestions by a blank row, with model, thinking level, and estimated cumulative session cost aligned right. Unnamed sessions omit the name; models without reasoning omit the thinking level. The left side truncates on narrow terminals. Unknown context usage after compaction shows `?%`, not a misleading zero.
+One status line, separated from the editor and its suggestions by a blank row, with model, thinking level, and estimated cumulative session cost aligned right. Unnamed sessions omit the name; models without reasoning omit the thinking level. The path/session name truncates first; on smaller terminals, the bar shrinks to preserve context figures when space allows. Unknown context usage after compaction shows `?%`, not a misleading zero.
 
 Uses Pi's current theme and native context estimates. Hiding usage counters does not disable usage tracking. Cost is Pi's estimate, not necessarily your subscription bill.
 
 ## Context budgets
 
-Run `/context` to open Pi's native profile picker. It shows the current budget, each profile's effective capacity, and its compaction threshold. Use arrow keys and Enter to select; Escape cancels without changing settings. Budgets capped by the model limit are labeled explicitly.
+Run `/context` to open Pi's native profile picker. It shows the current budget, each profile's effective capacity, and its compaction threshold. Choices matching active settings are marked and listed first, so Enter keeps the active settings; capped profiles can be equivalent. Use arrow keys and Enter to select; Escape cancels without changing settings. Budgets capped by the model limit are labeled explicitly.
 
 Direct selection and tab completion still work:
 
@@ -48,7 +48,7 @@ Direct selection and tab completion still work:
 /context xlarge     model maximum
 ```
 
-Each command configures the **current model**, caps the budget at its actual maximum, enables Pi's native automatic compaction above 90% of the budget, and reloads. It preserves unrelated settings and saves the previous config as `settings.json.pi-rc.bak` in Pi's agent directory (including when `PI_CODING_AGENT_DIR` is set).
+Changing a profile configures the **current model**, caps the budget at its actual maximum, enables Pi's native automatic compaction above 90% of the budget, and reloads. Reselecting active settings simply confirms them without rewriting settings/backups or reloading. It preserves unrelated settings and saves the previous config as `settings.json.pi-rc.bak` in Pi's agent directory (including when `PI_CODING_AGENT_DIR` is set).
 
 Settings updates use the same lock convention as Pi, through pinned `proper-lockfile@4.1.2`, to preserve changes from other sessions. UTF-8 settings files with a BOM are supported.
 
@@ -102,16 +102,18 @@ Uses [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail). See 
 
 **Deeper grilling is part of AMA**, not another skill. When explicitly requested, AMA reads the independently installed [Matt Pocock grilling workflow](https://github.com/mattpocock/skills), works through the requested plan's decision tree, and waits for confirmation before implementation. Our AMA rules override upstream's batched chat and subagent requirements with one question at a time, native dialogs, and available tools. Ordinary clarification does not silently become a deep interview. See [sources](SOURCES.md) and the [retained MIT notice](licenses/grilling-MIT.txt).
 
-AMA uses the small `pi_rc_question` extension tool, backed by Pi's native `select` and `input` dialogs—not a custom TUI or MCP server. Normally each question offers:
+AMA uses the small `pi_rc_question` extension tool. In TUI it follows [Pi's official question example](https://github.com/earendil-works/pi/blob/v1.9.1/packages/coding-agent/examples/extensions/question.ts): numbered labels, muted reasons beneath them, and Pi's inline editor for custom answers, using `ctx.ui.custom()` and the active theme/keybindings. This is an extension UI, not a built-in question tool or a separate terminal renderer. Normally each question offers:
 
-1. A recommended choice with a short reason
-2. An alternative
-3. Another alternative
-4. **Type your own** (always added automatically)
+- A recommended choice with a short reason
+- An alternative
+- Another alternative
+- **Type your own** (always added automatically)
 
-An extra alternative can appear when useful, making five choices including custom text. Genuinely binary decisions use two choices rather than filler. Select **Type your own** to open native text input. Escape or empty text input returns to the choices; Escape in the choice list cancels. Cancellation never accepts the recommendation. Questions are sequential, and AMA waits for each answer before asking dependent questions.
+Keep labels to a few words and reasons to one short sentence; give essential context before the question, not a plan inside each choice. Recommendation marks are automatic. Follow the displayed navigation hints (arrow keys and Enter by default); numbers identify choices, not number-key shortcuts.
 
-Native dialogs work in TUI and RPC clients that support extension UI. Without an interactive UI—or if the tool is disabled—AMA falls back to a question in chat and waits rather than inventing an answer. Explicit tool allowlists are left unchanged; if one excludes `pi_rc_question`, enable it yourself to use the dialogs. No new runtime dependency is needed: TypeBox is supplied by Pi.
+An extra alternative can appear when useful, making five choices including custom text. Genuinely binary decisions use two choices rather than filler. Select **Type your own** to edit an answer inside the same question. Escape or empty input returns to the choices; Escape in the choice list cancels. Cancellation never accepts the recommendation. Questions are sequential, and AMA waits for each answer before asking dependent questions.
+
+RPC clients use Pi's native `select` and `input` dialogs instead; the inline TUI component is not sent over RPC. Without an interactive UI—or if the tool is disabled—AMA falls back to a question in chat and waits rather than inventing an answer. Explicit tool allowlists are left unchanged; if one excludes `pi_rc_question`, enable it yourself to use the dialogs. No new runtime dependency is needed: TypeBox is supplied by Pi.
 
 **Answers enter session history. Never put passwords, API keys, or other secrets into these dialogs.** The tool asks questions only; it does not implement decisions or grant blanket approval for later actions.
 
@@ -141,7 +143,7 @@ pi-rc/skills/ama/     our AMA skill, including requested deeper grilling
 
 The four default entry points are `/skill:ponytail`, `/skill:ponytail-review`, `/skill:playwright-cli`, and `/skill:ama`. There is no separate Coding or Grill me skill. New package entries select only those upstream skills and disable upstream extensions and unrelated workflows; pre-existing filters remain yours.
 
-At each session start, the setup uses Pi's native package manager to update only the selected sources. They are permanent packages shown by `pi list`, not pi-rc dependencies or temporary caches. Existing pins are respected. Failures warn and use installed files when available; `PI_OFFLINE=1` skips our network operations. First-time installation can take longer.
+At each session start, the setup uses Pi's native package manager to update only the selected sources. They are permanent packages shown by `pi list`, not pi-rc dependencies or temporary caches. Existing pins are respected. Failures warn and use installed files when available; `PI_OFFLINE=1` skips our network operations. First-time installation can take longer. A temporary native widget shows the current package operation and clears afterward. Startup failures are combined into one warning with per-source causes, unavailable skills/references, whether installed copies remain usable, and one recovery action. Intentionally disabled skills are not reported as missing.
 
 A small reference index tells the model to read our matching rule file before following an upstream skill, including explicit invocations. Rule bodies are loaded task-wise, not injected globally. This is instruction-based composition, not a hard enforcement layer. See [full update and standalone-use details](SOURCES.md).
 
