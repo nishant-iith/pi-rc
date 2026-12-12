@@ -3,7 +3,7 @@
   "version": "0.1.1",
   "repository": {
     "type": "git",
-    "url": "https://github.com/nishant-iith/pi-rc.git"
+    "url": "git+https://github.com/nishant-iith/pi-rc.git"
   },
   "files": ["extensions/", "skills/", "rules/", "licenses/", "tests/", "README.md", "SOURCES.md", "CHANGELOG.md", "LICENSE"],
   "description": "A minimal personal Pi setup. Native extensions, no harness fork.",

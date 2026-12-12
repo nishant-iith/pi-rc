@@ -4,6 +4,14 @@ Dotfiles for Pi. A small native Pi package, not a harness fork or a configuratio
 
 ## Install
 
+From npm:
+
+```sh
+pi install npm:pi-rc@latest
+```
+
+Alternatively, install the pinned GitHub release instead—do not install both:
+
 ```sh
 pi install git:github.com/nishant-iith/pi-rc@v0.1.1
 ```
