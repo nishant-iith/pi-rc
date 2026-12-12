@@ -1,0 +1,42 @@
+# Independent skills and local rules
+
+pi-rc installs these as **permanent, separate Pi packages**, not vendored files or temporary `-e` caches:
+
+| Source | Enabled by default |
+| --- | --- |
+| `git:github.com/DietrichGebert/ponytail` | Ponytail and Ponytail Review skills only |
+| `npm:@playwright/cli` | Playwright CLI skill; its matching executable and references stay in that package |
+| `git:github.com/mattpocock/skills` | No separate skill entry; AMA reads `skills/productivity/grilling/SKILL.md` when deeper grilling is requested |
+
+Pi owns their installation locations. Use `pi list` to see them. They remain installed if pi-rc is removed, and can be used independently: `pi config` selects which original skills to enable. New entries disable third-party extensions, prompts, themes, and unrelated skills. Existing package pins and filters are preserved; already-enabled extras remain the user's choice.
+
+## Startup updates
+
+The small `extensions/skills.ts` integration uses Pi's public package manager during resource discovery, on startup and session replacement (`/new`, resume, fork, and `/reload`). It installs missing selected sources, registers successful installs, and updates only those three package identities. It does not update Pi, pi-rc, or unrelated packages.
+
+Unpinned Git sources follow their configured branch; an unversioned npm source follows the published release. Existing configured refs and exact npm versions are not silently changed. Selected Git repositories are installed/updated as whole repositories, but only the chosen skills are exposed. Newly added upstream workflows or extension files do not automatically activate under the default filters.
+
+Our install/update calls skip package lifecycle scripts using a temporary manager override, not a saved setting or process-wide environment change. Browser binaries and system libraries still require separate approval. A normal Pi startup may itself repair a missing configured package before extensions run; that uses Pi's own installation behavior and trust model.
+
+Concurrent pi-rc startup writers share a lock. Settings registration re-reads under Pi's settings lock and saves `settings.json.pi-rc-skills.bak` before atomic replacement; it does not overwrite the separate context-profile backup. An existing matching source is left unchanged, including its version and resource filters. A failed new install is not registered. Errors warn and use installed files when available; this relies on Pi's update behavior, not a custom rollback system. Startup waits for Pi's package operations; no background updater is left running.
+
+Set `PI_OFFLINE=1` to skip our install/update requests and use installed sources. On a first offline run, sources that have never been installed cannot be made available; AMA still works. If an upstream layout or CLI interface changes incompatibly, the integration may need an adjustment. Automatic updates are not a compatibility or security audit; use trusted upstreams and explicit refs when reproducibility matters.
+
+## Our rules are separate
+
+- `rules/ponytail.md`: coding-only scope, Pi commands, reproduce-first debugging, symptom-based regression tests, independent expected results, and removal of temporary instrumentation.
+- `rules/ponytail-review.md`: agreed intent, missing requirements, unrequested changes, project conventions, and report-only behavior.
+- `rules/playwright-cli.md`: resolving the independently installed executable, browser isolation, approval boundaries, and untrusted page content.
+- `skills/ama/SKILL.md`: our own clarification skill, with requested deeper grilling integrated into AMA.
+
+A small `pi_rc_skill_rules` prompt section points the model to these local files before following a selected upstream skill. Rule bodies and upstream skill bodies are not forced into every request. Explicit `/skill:` commands use the same index. This is instruction-based composition, not an enforcement sandbox, and model adherence has not been benchmarked.
+
+Upstream updates never edit these local files. A pi-rc package update can still replace pi-rc's own files: keep persistent personal changes in your checkout/fork, not inside a managed installation. Do not put credentials or private preferences in a shareable fork.
+
+## Attribution
+
+- [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail): Ponytail and Ponytail Review, MIT.
+- [microsoft/playwright-cli](https://github.com/microsoft/playwright-cli): Playwright CLI skill and references, Apache-2.0.
+- [mattpocock/skills](https://github.com/mattpocock/skills): grilling, MIT. The small testing/debugging and intent-review additions were informed by [diagnosing-bugs](https://github.com/mattpocock/skills/blob/26fa27ad68141638ee4bc87a99b37dbca79a13da/skills/engineering/diagnosing-bugs/SKILL.md), [tdd](https://github.com/mattpocock/skills/blob/26fa27ad68141638ee4bc87a99b37dbca79a13da/skills/engineering/tdd/SKILL.md), and [code-review](https://github.com/mattpocock/skills/blob/26fa27ad68141638ee4bc87a99b37dbca79a13da/skills/engineering/code-review/SKILL.md) at revision `26fa27ad68141638ee4bc87a99b37dbca79a13da`; those workflows are not enabled by this setup.
+
+Retained notices from the earlier adaptations are in `licenses/`. Independently installed originals carry their own current licenses and revision/version information. pi-rc is not an official distribution of those projects.

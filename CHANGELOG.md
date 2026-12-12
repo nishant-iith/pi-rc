@@ -1,0 +1,18 @@
+# Changelog
+
+## 0.1.0
+
+Initial release.
+
+- Single-line footer with working directory, session name, context meter, model, thinking level, and session cost.
+- Native `/context` picker and direct selection for precise, medium, large, and xlarge budgets.
+- Per-model native compaction above 90% of the selected budget, capped at the model's context limit.
+- Shared Pi-compatible, lock-protected settings writes that preserve concurrent changes and accept UTF-8 BOM files.
+- Independent permanent Pi packages for Ponytail, Ponytail Review, Playwright CLI, and AMA's upstream grilling reference; no bundled upstream skill copies or CLI dependency.
+- Selected-source updates on session startup through Pi's package manager, respecting existing pins/filters and using installed files on failure or in offline mode.
+- Four default skills: Ponytail (coding), Ponytail Review, Playwright CLI, and AMA. No separate Coding or Grill me entry.
+- Separate task-wise local rules for coding scope, regression tests, request alignment, Pi invocation, and browser safety. Source updates leave those rules alone.
+- Original on-demand AMA clarification skill with explicitly requested deeper grilling integrated into the same skill.
+- Native question tool with recommended choices, alternatives, custom text, cancellation, and non-interactive fallback; no additional runtime dependency.
+- Playwright skill, references, and executable stay together in the independent CLI package. Browser downloads remain separate and explicit.
+- No default context profile, model selection, tool-allowlist changes, or unrelated package updates.

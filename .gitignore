@@ -1,0 +1,32 @@
+# Secrets / identity — never commit these
+auth.json
+mcp-auth.json
+**/auth.json
+**/mcp-auth.json
+
+# Device identity (Pi regenerates)
+deviceId
+
+# Browser artifacts
+.playwright-cli/
+playwright-report/
+test-results/
+
+# Pi runtime
+.sessions/
+sessions/
+tmp/
+*.log
+node_modules/
+.pi/
+.env
+.env.*
+*.bak
+*.tmp
+*.tgz
+package-lock.json
+npm-debug.log*
+
+# OS
+.DS_Store
+Thumbs.db
