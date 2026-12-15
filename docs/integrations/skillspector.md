@@ -12,28 +12,26 @@ NVIDIA ships a Pi extension, so this is reuse rather than a wrapper: the extensi
 
 ## Pinned install
 
-Two ways to pin, both reproducible:
+These are two different revisions, not one. Pick the one you need and stay on it:
 
-```bash
-# PyPI release, Python 3.12 or 3.13 (prebuilt YARA wheels)
-uv tool install --python 3.13 skillspector==2.13.8
+| Use | Revision | How |
+| --- | --- | --- |
+| Shell scans only | PyPI `skillspector==2.13.8` | `uv tool install --python 3.13 skillspector==2.13.8` |
+| The Pi extension | commit `9af01233e8f77a83c230829787e243e56d5c24e7` (tag `v2.13.9`) | clone, `git checkout 9af0123…`, `uv sync --python 3.13`, `pi install /path/to/SkillSpector` |
 
-# Or from the repository at a reviewed tag, if you need a newer revision than PyPI has
-uv tool install --python 3.13 'skillspector @ git+https://github.com/NVIDIA/SkillSpector@v2.13.9'
-```
-
-`skillspector --version` confirms which one you got. Python 3.14 and 3.15 need a source build of `yara-python`, which needs a C toolchain; stick to 3.12 or 3.13 unless you have a reason.
-
-For the Pi tool, point Pi at a checkout of that same revision:
+The CLI the extension runs is **not** the one on `PATH`. At this revision `extensions/skillspector.ts` resolves the binary as `<package root>/.venv/bin/skillspector` (`.venv\Scripts\skillspector.exe` on Windows) and refuses anything else unless `SKILLSPECTOR_BIN` is set to an absolute executable path. So a `uv tool install` on `PATH` is used only by shell scans; the extension uses the checkout's own `.venv`, which is the revision you checked out.
 
 ```bash
 git clone https://github.com/NVIDIA/SkillSpector
-cd SkillSpector && git checkout v2.13.9
+cd SkillSpector
+git checkout 9af01233e8f77a83c230829787e243e56d5c24e7
 uv sync --python 3.13
 pi install /path/to/SkillSpector
 ```
 
-Then `/reload`.
+Then `/reload`. Use a full commit rather than the tag: a tag can be moved, a commit cannot.
+
+`skillspector --version` in the checkout's `.venv` confirms what the extension will run. Python 3.14 and 3.15 need a source build of `yara-python`, which needs a C toolchain; stick to 3.12 or 3.13 unless you have a reason. A version pin also does not freeze the transitive dependency tree.
 
 ## Use
 
@@ -47,7 +45,7 @@ The same scan from a shell, on any platform once the tool is installed:
 skillspector scan skills/ama/SKILL.md --no-llm
 ```
 
-Inside a repository virtual environment the binary lives in `.venv/bin/` on macOS and Linux and `.venv\Scripts\` on Windows; the `uv tool install` form above puts one `skillspector` command on `PATH` and avoids that difference.
+Inside a repository virtual environment the binary lives in `.venv/bin/` on macOS and Linux and `.venv\Scripts\` on Windows. A `uv tool install` puts one `skillspector` command on `PATH`, which is convenient for shell scans but is not what the Pi extension uses: the extension reads the checkout's `.venv` (or `SKILLSPECTOR_BIN`).
 
 Targets can be a path, a URL, a zip, a Git repository or a directory. Scanning a directory or a repository is how you cover bundled scripts and resources, not only `SKILL.md`.
 
