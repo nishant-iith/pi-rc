@@ -1,0 +1,68 @@
+name: CI
+
+# Unit tests only: no browser binaries, no upstream skill downloads, no credentials.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Documented supported Pi version (README "Tests"). Keep in sync with README.
+  PI_SUPPORTED: "1.9.1"
+
+jobs:
+  test:
+    name: test (${{ matrix.os }}, Pi 1.9.1)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      # No committed lockfile: install the documented Pi version explicitly so the
+      # supported combination is reproducible instead of drifting to the latest release.
+      - name: Install dependencies
+        run: npm install --ignore-scripts --no-audit --no-fund --no-save @earendil-works/pi-coding-agent@${{ env.PI_SUPPORTED }} @earendil-works/pi-tui@${{ env.PI_SUPPORTED }} typebox@1.3.27
+      - name: Unit tests
+        run: npm test
+
+  latest-pi:
+    name: compatibility (latest Pi, exploratory)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Exploratory: a new Pi release breaking this job is useful information, not a merge blocker.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Install latest dependencies
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Unit tests
+        run: npm test
+
+  package:
+    name: package smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - name: Check the packed manifest and contents
+        run: node scripts/check-package.mjs
