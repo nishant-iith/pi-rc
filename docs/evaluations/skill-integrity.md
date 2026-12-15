@@ -31,7 +31,7 @@ If an upstream ever publishes verifiable artifacts, reuse [cosign](https://githu
 
 ## Recommendation
 
-Keep #11 open until #14's enforcement question is settled, then decide on scope. Do not build a verifier. The residual risk to state plainly: pi-rc can detect that a source changed since it was reviewed, and can inspect content, but it cannot currently prove publisher identity, and it does not verify even the npm attestation it knows exists.
+Keep #11 open until #14's enforcement question is settled, then decide on scope. Do not build a verifier. The residual risk to state plainly: pi-rc names the revision it reviewed, but until #14's enforcement lands it cannot show that the installed copy matches it, cannot prove publisher identity, and does not verify even the npm attestation it knows exists. What it can do today is inspect content (#5).
 
 ## Not verified here
 
