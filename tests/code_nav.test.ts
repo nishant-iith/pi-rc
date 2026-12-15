@@ -28,13 +28,15 @@ const runner = (responses: { stdout?: string; stderr?: string; code?: number }[]
 
 test("configuration defaults, overrides and disabling", () => {
   const base = config({});
-  assert.equal(base.guard, true);
+  assert.equal(base.guard, false, "intercepting a native read is opt-in");
+  assert.equal(config({ PI_RC_CODE_NAV_GUARD: "1" }).guard, true);
+  assert.equal(config({ PI_RC_CODE_NAV_GUARD: "1", PI_RC_CODE_NAV: "off" }).guard, false);
   assert.equal(base.maxFileBytes, 24 * 1024);
   assert.deepEqual(base.types, defaultTypes);
-  assert.ok(base.types.includes(".java") && base.types.includes(".tsx") && base.types.includes(".go") && base.types.includes(".rs"));
+  for (const type of [".java", ".tsx", ".go", ".rs", ".py"]) assert.ok(base.types.includes(type));
+  assert.ok(!base.types.includes(".vue"), "only types this repository can justify are guarded");
   assert.equal(config({ PI_RC_CODE_NAV: "off" }).guard, false);
   assert.equal(config({ PI_RC_CODE_NAV: "0" }).guard, false);
-  assert.equal(config({ PI_RC_CODE_NAV: "1" }).guard, true);
   assert.equal(config({ PI_RC_CODE_NAV_MAX_BYTES: "4096" }).maxFileBytes, 4096);
   assert.equal(config({ PI_RC_CODE_NAV_MAX_BYTES: "nonsense" }).maxFileBytes, 24 * 1024);
   assert.deepEqual(config({ PI_RC_CODE_NAV_TYPES: "java, .TS ,," }).types, [".java", ".ts"]);
@@ -73,6 +75,8 @@ test("member fallback reads member lines and rejects unusable patterns", () => {
   assert.deepEqual(memberMatches(digest, "nothing-here"), []);
   assert.deepEqual(memberMatches(digest, "["), [], "an invalid pattern is not a crash");
   assert.deepEqual(memberMatches(digest, "^(\\s*)method"), ["/tmp/sample.ts", "      method: bump, label"]);
+  const long = ["/tmp/long.ts", "      method: " + "x".repeat(5000)].join("\n");
+  assert.deepEqual(memberMatches(long, "xxx"), [], "a pathological pattern never scans an unbounded line");
 });
 
 test("the read guard blocks only large supported whole-file reads", async () => {
@@ -84,7 +88,7 @@ test("the read guard blocks only large supported whole-file reads", async () => 
     await writeFile(big, "x".repeat(30 * 1024));
     await writeFile(small, "class Small {}");
     await writeFile(other, "x".repeat(30 * 1024));
-    const settings = config({});
+    const settings = config({ PI_RC_CODE_NAV_GUARD: "1" });
     const allowed = { available: true, allowed: true, cwd: directory, settings };
 
     const reason = guardDecision({ path: "Big.java" }, allowed);
@@ -101,6 +105,7 @@ test("the read guard blocks only large supported whole-file reads", async () => 
     assert.equal(guardDecision({ path: "Missing.java" }, allowed), undefined, "a missing file is Pi's error to report");
     assert.equal(guardDecision({ path: big }, { ...allowed, available: false }), undefined, "no navigation, no blocking");
     assert.equal(guardDecision({ path: big }, { ...allowed, allowed: false }), undefined, "an allowlist without code_nav means no blocking");
+    assert.equal(guardDecision({ path: big }, { ...allowed, settings: config({}) }), undefined, "the guard is off unless asked for");
     assert.equal(guardDecision({ path: big }, { ...allowed, settings: config({ PI_RC_CODE_NAV: "off" }) }), undefined);
     assert.equal(guardDecision({ path: big }, { ...allowed, settings: config({ PI_RC_CODE_NAV_MAX_BYTES: String(40 * 1024) }) }), undefined);
   } finally { await rm(directory, { recursive: true, force: true }); }
@@ -108,6 +113,10 @@ test("the read guard blocks only large supported whole-file reads", async () => 
 
 test("detection requires the binary and its outline subcommand", async () => {
   assert.deepEqual(await detect(runner([{ code: 127, stderr: "not found" }]), "ast-grep"), { available: false, reason: "`ast-grep` was not found or did not run" });
+  const shim = await detect(runner([]), "ast-grep.cmd");
+  assert.equal(shim.available, false);
+  assert.match(shim.reason!, /Windows shell shim/);
+  assert.match(shim.reason!, /ast-grep\.exe/);
   assert.deepEqual(await detect(runner([{ stdout: "ast-grep 0.45.3\n" }, { code: 2 }]), "ast-grep"), { available: false, reason: "`ast-grep` is too old: it has no outline subcommand" });
   assert.deepEqual(await detect(runner([{ stdout: "ast-grep 0.45.3\n" }, { stdout: "Usage: ast-grep outline" }]), "ast-grep"), { available: true, version: "ast-grep 0.45.3" });
 });
@@ -175,6 +184,7 @@ test("the extension registers one tool and blocks reads only through the guard",
   const pi = {
     on: (event: string, handler: Function) => handlers.set(event, handler),
     registerTool: (tool: { name: string; description: string }) => tools.push(tool),
+    getActiveTools: () => ["read", "bash"],
   };
   extension(pi as never);
   assert.deepEqual(tools.map((tool) => tool.name), ["code_nav"]);
@@ -183,7 +193,7 @@ test("the extension registers one tool and blocks reads only through the guard",
   const ctx = { cwd: "/tmp", hasUI: true, ui: { notify: (message: string) => warnings.push(message) } };
   const event = { systemPromptOptions: { selectedTools: ["read", "code_nav"] as string[] } };
   handlers.get("before_agent_start")!(event, ctx);
-  assert.deepEqual(event.systemPromptOptions.selectedTools, ["read", "code_nav"]);
+  assert.deepEqual(event.systemPromptOptions.selectedTools, ["read", "code_nav"], "the prompt options are left alone");
 
   // ast-grep is not installed in the test environment, so the guard stays off and startup explains why once.
   await handlers.get("session_start")!({}, ctx);
