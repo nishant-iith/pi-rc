@@ -73,10 +73,10 @@ test("member fallback reads member lines and rejects unusable patterns", () => {
   assert.deepEqual(memberMatches(digest, "bump"), ["/tmp/sample.ts", "      method: bump, label"]);
   assert.deepEqual(memberMatches(digest, "constructor"), ["/tmp/sample.ts", "      constructor: constructor"]);
   assert.deepEqual(memberMatches(digest, "nothing-here"), []);
-  assert.deepEqual(memberMatches(digest, "["), [], "an invalid pattern is not a crash");
-  assert.deepEqual(memberMatches(digest, "^(\\s*)method"), ["/tmp/sample.ts", "      method: bump, label"]);
+  assert.deepEqual(memberMatches(digest, "["), [], "matching is literal, so a pattern character is just a character");
+  assert.deepEqual(memberMatches(digest, "^("), [], "no regular expression ever runs over file content");
   const long = ["/tmp/long.ts", "      method: " + "x".repeat(5000)].join("\n");
-  assert.deepEqual(memberMatches(long, "xxx"), [], "a pathological pattern never scans an unbounded line");
+  assert.deepEqual(memberMatches(long, "xxx").length, 2, "literal matching has no pathological case");
 });
 
 test("the read guard blocks only large supported whole-file reads", async () => {
@@ -195,11 +195,65 @@ test("the extension registers one tool and blocks reads only through the guard",
   handlers.get("before_agent_start")!(event, ctx);
   assert.deepEqual(event.systemPromptOptions.selectedTools, ["read", "code_nav"], "the prompt options are left alone");
 
-  // ast-grep is not installed in the test environment, so the guard stays off and startup explains why once.
-  await handlers.get("session_start")!({}, ctx);
-  assert.equal(warnings.length, 1);
-  assert.match(warnings[0], /code_nav:/);
-  assert.match(warnings[0], /npm install -g @ast-grep\/cli/);
+  // Detection is lazy: nothing runs at registration, so there is no session_start handler and no startup warning.
+  assert.equal(handlers.has("session_start"), false);
+  assert.deepEqual(warnings, []);
   assert.equal(handlers.get("tool_call")!({ toolName: "read", input: { path: "/tmp/anything.java" } }, ctx), undefined);
   assert.equal(handlers.get("tool_call")!({ toolName: "bash", input: { command: "ls" } }, ctx), undefined);
 });
+
+test("a failed navigation fails open for that file and reports the failure", async () => {
+  const nav = createCodeNav({ run: runner([{ stdout: "ast-grep 0.45.3" }, { stdout: "Usage" }, { code: 1, stderr: "error: cannot parse file" }]), env: { PI_RC_CODE_NAV_GUARD: "1" } });
+  nav.setActiveTools(["read", "code_nav"]);
+  const failed = await nav.outline({ mode: "symbol", path: "broken.ts", symbol: "run" }, "/tmp");
+  assert.equal(failed.ok, false);
+  assert.match(failed.text, /code_nav failed for \/tmp\/broken.ts/);
+  assert.equal(nav.guard({ path: "/tmp/broken.ts" }, "/tmp"), undefined, "the guard stops blocking a file navigation could not handle");
+});
+
+test("a failed member fallback is a failure, not a false no-match", async () => {
+  const nav = createCodeNav({
+    run: runner([
+      { stdout: "ast-grep 0.45.3" }, { stdout: "Usage" },
+      { code: 0, stdout: "nothing found for handle" },
+      { code: 1, stderr: "error: regex parse error" },
+    ]),
+    env: {},
+  });
+  const result = await nav.outline({ mode: "symbol", path: "sample.ts", symbol: "handle" }, "/tmp");
+  assert.equal(result.ok, false);
+  assert.match(result.text, /code_nav failed/);
+  assert.ok(!/nothing found for handle/.test(result.text), "a failed fallback is never reported as no match");
+});
+
+test("an empty active tool set never blocks a read", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-rc-nav-empty-"));
+  try {
+    const big = join(directory, "Big.java");
+    await writeFile(big, "x".repeat(30 * 1024));
+    const nav = createCodeNav({ run: runner([{ stdout: "ast-grep 0.45.3" }, { stdout: "Usage" }]), env: { PI_RC_CODE_NAV_GUARD: "1" } });
+    await nav.start();
+    nav.setActiveTools([]);
+    assert.equal(nav.guard({ path: big }, directory), undefined, "a model that cannot call code_nav must never be blocked");
+    nav.setActiveTools(["read", "code_nav"]);
+    assert.match(String(nav.guard({ path: big }, directory)), /Blocked:/);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test("no second process starts once the deadline is spent", async () => {
+  const calls: string[][] = [];
+  let spent = false;
+  const run = async (command: string, args: string[]) => {
+    calls.push(args);
+    if (args[0] === "--version") return { code: 0, stdout: "ast-grep 0.45.3", stderr: "" };
+    if (args[0] === "outline" && args.includes("--help")) return { code: 0, stdout: "Usage", stderr: "" };
+    if (!spent) { spent = true; await new Promise((resolve) => setTimeout(resolve, 5100)); return { code: 0, stdout: "nothing found", stderr: "" }; }
+    return { code: 0, stdout: digest, stderr: "" };
+  };
+  const nav = createCodeNav({ run, env: {} });
+  const result = await nav.outline({ mode: "symbol", path: "sample.ts", symbol: "handle" }, "/tmp");
+  assert.equal(result.ok, false);
+  assert.match(result.text, /ran out of time before the member fallback/);
+  assert.equal(calls.filter((args) => args[0] === "outline" && !args.includes("--help")).length, 1, "the fallback never starts after the budget is gone");
+});
+
