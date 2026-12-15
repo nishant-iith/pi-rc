@@ -27,7 +27,7 @@ So the honest statement is: it provides local, read-only search with optional fi
 
 ## Recommendation
 
-Document it as an independent install; add no code and no default dependency here. If pi-rc ever points at it, the note should say that project scoping requires either the `cwd` filter or a dedicated sessions root, and that cross-project hits are a disclosure risk, not a feature.
+Document it as an independent install; add no code and no default dependency here. If pi-rc ever points at it, the note should say that the `cwd` filter is a convenience, not isolation, that only a sessions root pointing at one project is a boundary, and that cross-project hits are a disclosure risk, not a feature.
 
 The scope-based reason for keeping it out stands on its own: pi-rc is a footer, a context-budget picker, a question tool and a skill setup, and session history is Pi's surface.
 
