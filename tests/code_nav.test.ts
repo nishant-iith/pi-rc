@@ -1,0 +1,195 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import extension, {
+  MAX_BYTES, MAX_LINES, cap, config, createCodeNav, defaultTypes, detect, guardDecision,
+  installHint, memberMatches, outlineArgs, wholeFileReason, type Run,
+} from "../extensions/code_nav.ts";
+
+// Real `ast-grep outline` output, used as a fixture so the tests describe the actual format.
+const digest = [
+  "/tmp/sample.ts",
+  " 5: export class Widget implements Thing {",
+  "      method: bump, label",
+  "      constructor: constructor",
+  "      field: count",
+  "13: export function helper(a: number, b: number): number { return a + b; }",
+  "15: export const arrow = async (x: string) => x.length;",
+].join("\n");
+
+const runner = (responses: { stdout?: string; stderr?: string; code?: number }[], calls: string[][] = []): Run =>
+  async (command, args) => {
+    calls.push([command, ...args]);
+    const response = responses.shift() ?? { stdout: "", code: 0 };
+    return { code: response.code ?? 0, stdout: response.stdout ?? "", stderr: response.stderr ?? "" };
+  };
+
+test("configuration defaults, overrides and disabling", () => {
+  const base = config({});
+  assert.equal(base.guard, true);
+  assert.equal(base.maxFileBytes, 24 * 1024);
+  assert.deepEqual(base.types, defaultTypes);
+  assert.ok(base.types.includes(".java") && base.types.includes(".tsx") && base.types.includes(".go") && base.types.includes(".rs"));
+  assert.equal(config({ PI_RC_CODE_NAV: "off" }).guard, false);
+  assert.equal(config({ PI_RC_CODE_NAV: "0" }).guard, false);
+  assert.equal(config({ PI_RC_CODE_NAV: "1" }).guard, true);
+  assert.equal(config({ PI_RC_CODE_NAV_MAX_BYTES: "4096" }).maxFileBytes, 4096);
+  assert.equal(config({ PI_RC_CODE_NAV_MAX_BYTES: "nonsense" }).maxFileBytes, 24 * 1024);
+  assert.deepEqual(config({ PI_RC_CODE_NAV_TYPES: "java, .TS ,," }).types, [".java", ".ts"]);
+  assert.equal(config({ PI_RC_AST_GREP: "/opt/ast-grep" }).binary, "/opt/ast-grep");
+});
+
+test("output caps by lines and bytes with a narrowing hint", () => {
+  const short = "a\nb\nc";
+  assert.deepEqual(cap(short), { text: short, truncated: false });
+  const many = Array.from({ length: MAX_LINES + 20 }, (_, index) => `line ${index}`).join("\n");
+  const capped = cap(many);
+  assert.equal(capped.truncated, true);
+  assert.equal(capped.text.split("\n").length, MAX_LINES + 1, "120 kept lines plus the hint");
+  assert.match(capped.text, /truncated at 120 lines or 8 KB/);
+  assert.match(capped.text, /Narrow the request/);
+  const wide = Array.from({ length: 40 }, () => "x".repeat(400)).join("\n");
+  const bytes = cap(wide);
+  assert.equal(bytes.truncated, true);
+  assert.ok(Buffer.byteLength(bytes.text, "utf8") < MAX_BYTES + 300);
+  assert.match(bytes.text, /Narrow the request/);
+});
+
+test("arguments map modes and detail levels onto ast-grep outline flags", () => {
+  assert.deepEqual(outlineArgs("outline", "/a.ts"), ["outline", "--items", "structure", "--view", "digest", "--color", "never", "/a.ts"]);
+  assert.deepEqual(outlineArgs("outline", "/a.ts", { detail: "names" }), ["outline", "--items", "structure", "--view", "names", "--color", "never", "/a.ts"]);
+  assert.deepEqual(outlineArgs("imports", "/a.ts", { detail: "signatures" }), ["outline", "--items", "imports", "--view", "signatures", "--color", "never", "/a.ts"]);
+  assert.deepEqual(outlineArgs("exports", "/a.ts", { detail: "expanded" }), ["outline", "--items", "exports", "--view", "expanded", "--color", "never", "/a.ts"]);
+  // A symbol pattern stays one argv element: no shell interpolation, no quoting games.
+  const symbol = outlineArgs("symbol", "/a.ts", { symbol: "helper|Widget", detail: "digest" });
+  assert.deepEqual(symbol, ["outline", "--items", "structure", "--view", "digest", "--color", "never", "--match", "helper|Widget", "/a.ts"]);
+});
+
+test("member fallback reads member lines and rejects unusable patterns", () => {
+  assert.deepEqual(memberMatches(digest, "bump"), ["/tmp/sample.ts", "      method: bump, label"]);
+  assert.deepEqual(memberMatches(digest, "constructor"), ["/tmp/sample.ts", "      constructor: constructor"]);
+  assert.deepEqual(memberMatches(digest, "nothing-here"), []);
+  assert.deepEqual(memberMatches(digest, "["), [], "an invalid pattern is not a crash");
+  assert.deepEqual(memberMatches(digest, "^(\\s*)method"), ["/tmp/sample.ts", "      method: bump, label"]);
+});
+
+test("the read guard blocks only large supported whole-file reads", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-rc-nav-"));
+  try {
+    const big = join(directory, "Big.java");
+    const small = join(directory, "Small.java");
+    const other = join(directory, "notes.txt");
+    await writeFile(big, "x".repeat(30 * 1024));
+    await writeFile(small, "class Small {}");
+    await writeFile(other, "x".repeat(30 * 1024));
+    const settings = config({});
+    const allowed = { available: true, allowed: true, cwd: directory, settings };
+
+    const reason = guardDecision({ path: "Big.java" }, allowed);
+    assert.ok(reason);
+    assert.match(reason!, /Big\.java is 30 KB of source/);
+    assert.match(reason!, /Call code_nav first/);
+    assert.match(reason!, /offset and limit/);
+    assert.equal(reason, wholeFileReason(big, 30 * 1024));
+
+    assert.equal(guardDecision({ path: "Big.java", offset: 1 }, allowed), undefined, "an explicit offset is the override");
+    assert.equal(guardDecision({ path: "Big.java", limit: 40 }, allowed), undefined);
+    assert.equal(guardDecision({ path: "Small.java" }, allowed), undefined, "small files are untouched");
+    assert.equal(guardDecision({ path: "notes.txt" }, allowed), undefined, "unsupported types are untouched");
+    assert.equal(guardDecision({ path: "Missing.java" }, allowed), undefined, "a missing file is Pi's error to report");
+    assert.equal(guardDecision({ path: big }, { ...allowed, available: false }), undefined, "no navigation, no blocking");
+    assert.equal(guardDecision({ path: big }, { ...allowed, allowed: false }), undefined, "an allowlist without code_nav means no blocking");
+    assert.equal(guardDecision({ path: big }, { ...allowed, settings: config({ PI_RC_CODE_NAV: "off" }) }), undefined);
+    assert.equal(guardDecision({ path: big }, { ...allowed, settings: config({ PI_RC_CODE_NAV_MAX_BYTES: String(40 * 1024) }) }), undefined);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test("detection requires the binary and its outline subcommand", async () => {
+  assert.deepEqual(await detect(runner([{ code: 127, stderr: "not found" }]), "ast-grep"), { available: false, reason: "`ast-grep` was not found or did not run" });
+  assert.deepEqual(await detect(runner([{ stdout: "ast-grep 0.45.3\n" }, { code: 2 }]), "ast-grep"), { available: false, reason: "`ast-grep` is too old: it has no outline subcommand" });
+  assert.deepEqual(await detect(runner([{ stdout: "ast-grep 0.45.3\n" }, { stdout: "Usage: ast-grep outline" }]), "ast-grep"), { available: true, version: "ast-grep 0.45.3" });
+});
+
+test("the tool explains a missing binary, validates patterns and outlines real output", async () => {
+  const absent = createCodeNav({ run: runner([{ code: 127 }]), env: {} });
+  await absent.start();
+  const unavailable = await absent.outline({ mode: "outline", path: "a.ts" }, "/tmp");
+  assert.equal(unavailable.ok, false);
+  assert.ok(unavailable.text.includes(installHint));
+  assert.match(unavailable.text, /was not found/);
+
+  const calls: string[][] = [];
+  const nav = createCodeNav({ run: runner([{ stdout: "ast-grep 0.45.3" }, { stdout: "Usage" }, { stdout: digest }], calls), env: {} });
+  await nav.start();
+  const outlined = await nav.outline({ mode: "outline", path: "sample.ts", detail: "digest" }, "/tmp");
+  assert.equal(outlined.ok, true);
+  assert.equal(outlined.text, digest);
+  assert.deepEqual(calls.at(-1), ["ast-grep", "outline", "--items", "structure", "--view", "digest", "--color", "never", "/tmp/sample.ts"]);
+
+  const invalid = await nav.outline({ mode: "symbol", path: "sample.ts", symbol: "[" }, "/tmp");
+  assert.equal(invalid.ok, false);
+  assert.match(invalid.text, /Invalid symbol pattern/);
+  assert.equal(calls.length, 3, "an invalid pattern never reaches the binary");
+
+  const missingSymbol = await nav.outline({ mode: "symbol", path: "sample.ts" }, "/tmp");
+  assert.equal(missingSymbol.ok, false);
+  assert.match(missingSymbol.text, /needs a symbol name/);
+});
+
+test("a member name falls back to scanning members and a failed run reports its cause", async () => {
+  const calls: string[][] = [];
+  const nav = createCodeNav({
+    run: runner([{ stdout: "ast-grep 0.45.3" }, { stdout: "Usage" }, { stdout: "/tmp/sample.ts\nnothing found" }, { stdout: digest }], calls),
+    env: {},
+  });
+  await nav.start();
+  const found = await nav.outline({ mode: "symbol", path: "sample.ts", symbol: "bump" }, "/tmp");
+  assert.equal(found.ok, true);
+  assert.match(found.text, /method: bump, label/);
+  assert.match(found.text, /--match only covers top-level items/);
+  assert.deepEqual(calls.at(-1), ["ast-grep", "outline", "--items", "structure", "--view", "expanded", "--color", "never", "/tmp/sample.ts"]);
+
+  const nothing = createCodeNav({
+    run: runner([{ stdout: "ast-grep 0.45.3" }, { stdout: "Usage" }, { stdout: "/tmp/sample.ts\nnothing found" }, { stdout: digest }]),
+    env: {},
+  });
+  await nothing.start();
+  assert.equal((await nothing.outline({ mode: "symbol", path: "sample.ts", symbol: "absent" }, "/tmp")).text, "/tmp/sample.ts: nothing found for absent");
+
+  const failing = createCodeNav({
+    run: runner([{ stdout: "ast-grep 0.45.3" }, { stdout: "Usage" }, { code: 1, stderr: "Error: Cannot parse outline item matcher" }]),
+    env: {},
+  });
+  await failing.start();
+  const error = await failing.outline({ mode: "outline", path: "sample.ts" }, "/tmp");
+  assert.equal(error.ok, false);
+  assert.match(error.text, /Cannot parse outline item matcher/);
+});
+
+test("the extension registers one tool and blocks reads only through the guard", async () => {
+  const handlers = new Map<string, Function>();
+  const tools: { name: string; description: string }[] = [];
+  const warnings: string[] = [];
+  const pi = {
+    on: (event: string, handler: Function) => handlers.set(event, handler),
+    registerTool: (tool: { name: string; description: string }) => tools.push(tool),
+  };
+  extension(pi as never);
+  assert.deepEqual(tools.map((tool) => tool.name), ["code_nav"]);
+  assert.match(tools[0].description, /before reading a large file/);
+
+  const ctx = { cwd: "/tmp", hasUI: true, ui: { notify: (message: string) => warnings.push(message) } };
+  const event = { systemPromptOptions: { selectedTools: ["read", "code_nav"] as string[] } };
+  handlers.get("before_agent_start")!(event, ctx);
+  assert.deepEqual(event.systemPromptOptions.selectedTools, ["read", "code_nav"]);
+
+  // ast-grep is not installed in the test environment, so the guard stays off and startup explains why once.
+  await handlers.get("session_start")!({}, ctx);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /code_nav:/);
+  assert.match(warnings[0], /npm install -g @ast-grep\/cli/);
+  assert.equal(handlers.get("tool_call")!({ toolName: "read", input: { path: "/tmp/anything.java" } }, ctx), undefined);
+  assert.equal(handlers.get("tool_call")!({ toolName: "bash", input: { command: "ls" } }, ctx), undefined);
+});
