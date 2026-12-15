@@ -14,7 +14,7 @@ const manifest = JSON.parse(text("package.json"));
 
 test("pi-rc bundles only our AMA and local rules, not upstream skill copies or a CLI dependency", () => {
   assert.deepEqual(manifest.pi.skills, ["./skills/ama"]);
-  assert.deepEqual(manifest.pi.extensions, ["./extensions/footer.ts", "./extensions/questions.ts", "./extensions/skills.ts"]);
+  assert.deepEqual(manifest.pi.extensions, ["./extensions/footer.ts", "./extensions/questions.ts", "./extensions/code_nav.ts", "./extensions/skills.ts"]);
   assert.ok(manifest.files.includes("rules/"));
   assert.ok(!manifest.files.includes("upstream/"));
   assert.ok(!existsSync(new URL("upstream/", root)));
