@@ -14,6 +14,14 @@ export const skillPackages = [
   { source: "git:github.com/mattpocock/skills@d1478fcb140db0b93c0c8df17bcfd311844749d0", extensions: [], skills: [], prompts: [], themes: [] },
 ] satisfies PackageSource[];
 
+// The exact unpinned sources earlier pi-rc releases registered. Only these are migrated: a source that
+// differs in any way, including its URL form, is treated as user-owned and left alone.
+export const legacyDefaults = [
+  "git:github.com/DietrichGebert/ponytail",
+  "npm:@playwright/cli",
+  "git:github.com/mattpocock/skills",
+];
+
 // A source's trailing ref or version, or undefined when it still tracks a moving branch or release.
 export function sourcePin(source: string) {
   const at = source.lastIndexOf("@");
@@ -46,7 +54,7 @@ export async function registerPackage(path: string, entry: typeof skillPackages[
 }
 
 // Earlier releases registered these sources unpinned, so they followed whatever upstream published.
-// Move those entries to the reviewed pins, keeping their filters. A user's own pin is left alone.
+// Move those exact entries to the reviewed pins, keeping their filters. Anything else is user-owned.
 export async function migratePins(path: string, cwd: string, agentDir: string) {
   const migrated: { from: string; to: string }[] = [];
   await updateSettings(path, (settings) => {
@@ -54,9 +62,9 @@ export async function migratePins(path: string, cwd: string, agentDir: string) {
     let changed = false;
     const next = packages.map((entry) => {
       const source = typeof entry === "string" ? entry : entry.source;
-      if (sourcePin(source)) return entry;
+      if (sourcePin(source) || !legacyDefaults.includes(source)) return entry;
       const pinned = skillPackages.find((wanted) => hasSource([entry], wanted.source, cwd, agentDir));
-      if (!pinned || pinned.source === source) return entry;
+      if (!pinned) return entry;
       changed = true;
       migrated.push({ from: source, to: pinned.source });
       return typeof entry === "string" ? pinned.source : { ...entry, source: pinned.source };
@@ -65,6 +73,22 @@ export async function migratePins(path: string, cwd: string, agentDir: string) {
     settings.packages = next;
   }, ".pi-rc-skills.bak");
   return migrated;
+}
+
+// Put a migrated entry back if the installed copy could not be reconciled with its pin.
+export async function restorePins(path: string, restore: { from: string; to: string }[]) {
+  if (!restore.length) return;
+  await updateSettings(path, (settings) => {
+    let changed = false;
+    settings.packages = (settings.packages ?? []).map((entry) => {
+      const source = typeof entry === "string" ? entry : entry.source;
+      const match = restore.find((item) => item.to === source);
+      if (!match) return entry;
+      changed = true;
+      return typeof entry === "string" ? match.from : { ...entry, source: match.from };
+    });
+    return changed ? undefined : false;
+  }, ".pi-rc-skills.bak");
 }
 
 function packageManager(ctx: { cwd: string; isProjectTrusted: () => boolean }, agentDir: string) {
@@ -100,9 +124,14 @@ export async function updatePackages(ctx: { cwd: string; isProjectTrusted: () =>
     manager.setProgressCallback(undefined);
     if (release) await release();
   }
+  const configured = manager.listConfiguredPackages();
+  const configuredRef = (source: string) => configured.find((entry) => hasSource([entry.source], source, ctx.cwd, agentDir))?.source;
   const lines = skillPackages.map((entry) => {
+    const actual = configuredRef(entry.source) ?? "not configured";
+    const pin = sourcePin(actual);
     const reported = changed.filter((line) => line.includes(identity(entry.source)));
-    return reported.length ? reported.join("; ") : `${entry.source}: unchanged (pinned at ${shortPin(entry.source)})`;
+    if (reported.length) return reported.join("; ");
+    return `${actual}: no change (configured ${pin ? `at ${pin.slice(0, 7)}` : "unpinned"}; pi-rc requests ${shortPin(entry.source)})`;
   });
   return { lines, failures };
 }
@@ -131,7 +160,23 @@ export default function (pi: ExtensionAPI) {
       const migrated = await migratePins(join(agentDir, "settings.json"), ctx.cwd, agentDir);
       if (migrated.length) {
         await settings.reload();
-        note(`Pinned upstream skills: ${migrated.map(({ from, to }) => `${from} → ${shortPin(to)}`).join(", ")}.`);
+        // The configured ref alone proves nothing: Pi resolves an existing checkout by identity, so the
+        // installed copy has to be reconciled with the pin. If that fails, put the old entry back rather
+        // than leave settings claiming a revision that is not checked out.
+        const unreconciled: { from: string; to: string }[] = [];
+        for (const item of migrated) {
+          settings.applyOverrides({ npmCommand });
+          progress(`Reconciling ${item.to}`);
+          try { await manager.update(item.to); }
+          catch (error) {
+            unreconciled.push(item);
+            failures.push(`${item.from}: could not move the installed copy to ${shortPin(item.to)}: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+        if (unreconciled.length) await restorePins(join(agentDir, "settings.json"), unreconciled);
+        await settings.reload();
+        const applied = migrated.filter((item) => !unreconciled.includes(item));
+        if (applied.length) note(`Pinned upstream skills: ${applied.map(({ from, to }) => `${from} → ${shortPin(to)}`).join(", ")}.`);
       }
       for (const entry of skillPackages) {
         progress(`${offline ? "Using installed" : update ? "Updating" : "Resolving"} ${entry.source}`);
