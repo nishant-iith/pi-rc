@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { resolve } from "node:path";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -205,10 +206,11 @@ test("the extension registers one tool and blocks reads only through the guard",
 test("a failed navigation fails open for that file and reports the failure", async () => {
   const nav = createCodeNav({ run: runner([{ stdout: "ast-grep 0.45.3" }, { stdout: "Usage" }, { code: 1, stderr: "error: cannot parse file" }]), env: { PI_RC_CODE_NAV_GUARD: "1" } });
   nav.setActiveTools(["read", "code_nav"]);
+  const broken = resolve("/tmp", "broken.ts");
   const failed = await nav.outline({ mode: "symbol", path: "broken.ts", symbol: "run" }, "/tmp");
   assert.equal(failed.ok, false);
-  assert.match(failed.text, /code_nav failed for \/tmp\/broken.ts/);
-  assert.equal(nav.guard({ path: "/tmp/broken.ts" }, "/tmp"), undefined, "the guard stops blocking a file navigation could not handle");
+  assert.ok(failed.text.includes(`code_nav failed for ${broken}`), `expected the failure to name ${broken}: ${failed.text}`);
+  assert.equal(nav.guard({ path: broken }, "/tmp"), undefined, "the guard stops blocking a file navigation could not handle");
 });
 
 test("a failed member fallback is a failure, not a false no-match", async () => {
