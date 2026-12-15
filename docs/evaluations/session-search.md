@@ -4,29 +4,34 @@ Status: evaluation only, no implementation. Issue: #9.
 
 ## Question
 
-Pi already stores sessions and resumes them. Would searching across them help enough to belong in pi-rc?
+Pi stores sessions and resumes them. Would searching across them help enough to belong in pi-rc, and does the existing package actually scope a search to one project?
 
-## What exists
+## What the package does
 
-- Native Pi: sessions are stored on disk and can be resumed, forked and listed; a session is opened as a whole rather than searched by content.
-- [adobe/pi-session-search](https://github.com/adobe/pi-session-search): "A pi-coding-agent extension that lets the LLM (and you) search prior pi sessions on disk without resuming them". Apache-2.0, 12 stars, last push 2026-06-01, not archived.
+[`adobe/pi-session-search`](https://github.com/adobe/pi-session-search) (Apache-2.0, 12 stars, last push 2026-06-01) provides:
 
-## Assessment
+- `search_sessions`: substring or `/regex/flags` search across the session files under the sessions root, with optional filters for `cwd`, time range, role and tool calls. Returns `sessionFile`, `sessionId`, `sessionCwd`, timestamp, role and a snippet.
+- `read_session`: reads a window around a hit, or from the start of a session, without resuming it.
+- `/find-sessions`: the same search from the TUI.
+- `PI_SESSION_SEARCH_ROOT` overrides the sessions directory (default `~/.pi/agent/sessions`); `PI_SESSION_SEARCH_MAX_BYTES` caps per-file size.
 
-The capability is genuinely different from resume: it answers "where did we decide this" without loading an entire conversation back into context. That is useful and it is also not core to what pi-rc is for. pi-rc is a footer, a context-budget picker, a question tool and a skill setup; session history is Pi's own surface, and a memory engine inside a dotfiles package would be the wrong home for it.
+## Correction to the earlier draft
 
-Risks worth stating before anyone installs it:
+The earlier version of this note said the package "solves project-scoped retrieval". That was wrong. Reading its documentation:
 
-- Transcripts are untrusted data. They contain whatever was pasted into a session, including secrets, and any search result re-enters the model's context as text.
-- Cross-project search is a disclosure boundary. Searching one repository's history from another can surface unrelated work.
-- The package's last push is 2026-06-01, so its extension API usage predates the Pi versions this repository targets. Verify it before depending on it.
+- **Project scoping is a filter, not a boundary.** `cwd` is an optional substring filter on the query; with no filter, the search covers every session under the sessions root.
+- `read_session` can open any session under that root, so a hit outside the current project can be pulled into context.
+- Isolation is possible only by pointing `PI_SESSION_SEARCH_ROOT` at a narrower directory.
+
+So the honest statement is: it provides local, read-only search with optional filtering. It does not enforce a project boundary, and once a hit is returned, that text enters the model's context as untrusted data that may contain secrets from another project.
 
 ## Recommendation
 
-Document it as an independent install, add no code and no default dependency here. If pi-rc ever needs to point at it, one line in the README is enough; there is nothing for this repository to maintain.
+Document it as an independent install; add no code and no default dependency here. If pi-rc ever points at it, the note should say that project scoping requires either the `cwd` filter or a dedicated sessions root, and that cross-project hits are a disclosure risk, not a feature.
 
-The issue's acceptance path allows exactly this: "Close if the external package already solves the need." It does, subject to the compatibility check above.
+The scope-based reason for keeping it out stands on its own: pi-rc is a footer, a context-budget picker, a question tool and a skill setup, and session history is Pi's surface.
 
-## What this note does not claim
+## Not verified here
 
-I did not run a retrieval-quality or cost comparison on synthetic sessions, and I did not install the extension. No token, latency or accuracy figures are claimed. If the decision needs that evidence, it belongs with the benchmarking work in #4 rather than here.
+- The package was not installed or executed, so current Pi compatibility is unverified; its last push predates the Pi versions this repository targets.
+- Bounded excerpts, source references and retrieval quality were not measured. Any such measurement should use synthetic sessions, never personal transcripts.
