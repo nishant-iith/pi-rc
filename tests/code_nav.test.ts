@@ -10,6 +10,9 @@ import extension, {
 } from "../extensions/code_nav.ts";
 
 // Real `ast-grep outline` output, used as a fixture so the tests describe the actual format.
+// The configured binary differs on Windows, where a .cmd shim cannot be executed directly.
+const binary = config({}).binary;
+
 const digest = [
   "/tmp/sample.ts",
   " 5: export class Widget implements Thing {",
@@ -136,7 +139,7 @@ test("the tool explains a missing binary, validates patterns and outlines real o
   const outlined = await nav.outline({ mode: "outline", path: "sample.ts", detail: "digest" }, "/tmp");
   assert.equal(outlined.ok, true);
   assert.equal(outlined.text, digest);
-  assert.deepEqual(calls.at(-1), ["ast-grep", "outline", "--items", "structure", "--view", "digest", "--color", "never", resolve("/tmp", "sample.ts")]);
+  assert.deepEqual(calls.at(-1), [binary, "outline", "--items", "structure", "--view", "digest", "--color", "never", resolve("/tmp", "sample.ts")]);
 
   const invalid = await nav.outline({ mode: "symbol", path: "sample.ts", symbol: "[" }, "/tmp");
   assert.equal(invalid.ok, false);
@@ -159,7 +162,7 @@ test("a member name falls back to scanning members and a failed run reports its 
   assert.equal(found.ok, true);
   assert.match(found.text, /method: bump, label/);
   assert.match(found.text, /--match only covers top-level items/);
-  assert.deepEqual(calls.at(-1), ["ast-grep", "outline", "--items", "structure", "--view", "expanded", "--color", "never", resolve("/tmp", "sample.ts")]);
+  assert.deepEqual(calls.at(-1), [binary, "outline", "--items", "structure", "--view", "expanded", "--color", "never", resolve("/tmp", "sample.ts")]);
 
   const nothing = createCodeNav({
     run: runner([{ stdout: "ast-grep 0.45.3" }, { stdout: "Usage" }, { stdout: "/tmp/sample.ts\nnothing found" }, { stdout: digest }]),
