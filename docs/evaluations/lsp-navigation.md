@@ -4,35 +4,34 @@ Status: evaluation only, no implementation. Related: #1 (structural navigation),
 
 ## Question
 
-Would a language server make pi-rc's code navigation better enough to justify the weight? #1 already proposes `ast-grep`-backed structural navigation (`outline`, `symbol`, `imports`, `exports`) with no server process.
+Would a language server make code navigation better enough to justify the weight? #1 proposes `ast-grep`-backed structural navigation; this note asks whether an existing package already covers both the structural and the semantic case.
 
 ## What exists
 
-| Candidate | What it is | Signals checked |
-| --- | --- | --- |
-| [samfoy/pi-lsp-extension](https://github.com/samfoy/pi-lsp-extension) | Pi extension exposing LSP diagnostics, hover, go-to-definition | MIT, 43 stars, last push 2026-09-24, not archived |
-| [`pi-lens`](https://pi.dev/packages/pi-lens) | Real-time code feedback: LSP, linters, formatters, type-checking, structural analysis | npm `pi-lens` 4.6.2, MIT, published 2026-12-15, 114.2K downloads/month, 27.1 MB, 6 dependencies + 3 peers, declares an extension and a skill |
+[`samfoy/pi-lsp-extension`](https://github.com/samfoy/pi-lsp-extension) is not a narrow LSP bridge. Its documented tools are:
 
-Pi itself has no built-in language server. The two candidates differ in scope: `pi-lsp-extension` is a focused LSP bridge, `pi-lens` is a broader feedback bundle whose LSP part is one feature among several.
+- LSP-backed: `lsp_diagnostics` (one file or `"*"` for the workspace), `lsp_hover`, `lsp_definition`, `lsp_references`, `lsp_symbols` (file or workspace search), `lsp_rename` (preview only), `lsp_code_actions`, `lsp_completions`.
+- Structural, no server: `code_overview` (directory tree, top-level symbols per key file, dependency manifests, via tree-sitter), `ast_search` (structural pattern matching), `code_rewrite` (dry-run by default).
+- Operational: LSP servers start **lazily** on first use per language, with tree-sitter fallback when no server is running; read/write/edit are synced to the server; auto-diagnostics after a write or edit append up to ten error lines when a server is already running; shared daemons across sessions in supported workspaces.
+- Install: `pi install npm:pi-lsp-extension` or from Git; MIT, 43 stars, last push 2026-09-24.
 
-## What would have to be true
+[`pi-lens`](https://pi.dev/packages/pi-lens) (npm 4.6.2, MIT, 114.2K downloads/month, 27.1 MB, 6 dependencies + 3 peers) is the broader bundle: LSP, linters, formatters, type-checking, structural analysis, declared as an extension and a skill.
 
-An LSP pays for itself when the task needs semantics that syntax cannot give: a definition in another file, all callers of a method, a type error before running the build. Those are real questions in a codebase like this one, but they are not the common case. Most navigation is "which file, which function, which lines", which an outline answers without a server, a project index, or a language runtime.
+## What this changes
 
-Against that benefit: a server per language, startup and indexing cost, a process to supervise, and a second navigation surface competing with #1. That is the opposite of this repository's stated scope, which favours the smallest complete solution and no mandatory background services.
+Two claims in the earlier draft of this note were wrong and are corrected here:
+
+1. **"A focused LSP bridge" understated the package.** `code_overview` and `ast_search` are structural navigation without any language server, which is most of what #1 proposed to build. The overlap is substantial, and anyone considering `code_nav` should weigh this package first.
+2. **"An outline answers most navigation questions" was a hypothesis, not a finding.** No representative task measurement supports it, and the case where semantics plausibly win is exactly cross-file work in a typed language: a definition in another module, every caller of a method, a type error before the build runs.
 
 ## Recommendation
 
-Do not add an LSP client to pi-rc. Keep navigation structural (#1) and point at the independent packages instead: `pi-lens` for people who want continuous diagnostics and formatting, `pi-lsp-extension` for a minimal definition/reference bridge. Both install and remove without touching pi-rc.
+Do not add an LSP client or server management to pi-rc. Recommend `pi-lsp-extension` as the independent install for semantic navigation, and note that its structural tools already overlap #1.
 
-Revisit this if structural navigation proves insufficient in practice. The trigger should be concrete: a task where the outline was available and the agent still had to read whole files to answer "who calls this".
+The decision is a scope decision, not a measured superiority claim: pi-rc stays small, and the heavy lifting belongs in a package that can be installed and removed on its own. If #1 is revisited, the comparison to run is `code_nav` against this package's `code_overview` and `ast_search` on the same tasks, not against nothing.
 
-## What this note does not claim
+## Not verified here
 
-The issue asks for a measured comparison against vanilla Pi and against #1 on a representative Java or TypeScript task. I did not run that: it needs a repeatable task harness with identical model, settings and repository state, which is the benchmarking work in #4. Everything above is scope and metadata, not a performance result. No timing, token or tool-call numbers are claimed.
-
-## Compatibility notes
-
-- `pi-lens` declares a skill and an extension in its Pi manifest, so it can influence agent behavior, not only add a tool. Read it before installing, as its own package page warns.
-- `pi-lsp-extension` was last pushed 2026-09-24, before the Pi versions this repository targets; verify it against the current extension API before relying on it.
-- Neither package was installed or executed for this evaluation.
+- Neither package was installed or executed for this note, so "documented capabilities" is exactly what it says. Compatibility with the Pi versions this repository targets is unverified; `pi-lsp-extension` was last pushed 2026-09-24.
+- No correctness, latency, token or startup-cost comparison was run. Lazy startup reduces the startup objection but does not remove the runtime cost of a language server; that cost needs measurement, which belongs with #4.
+- `pi-lens` declares a skill as well as an extension, so it can change agent behavior, not just add tools. Read it before installing.
