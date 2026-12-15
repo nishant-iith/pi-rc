@@ -159,14 +159,16 @@ Remove pi-rc with `pi remove <the-source-you-installed>`, then `/reload`. Indepe
 
 ## Tests
 
-Supported and tested: Pi 1.9.1 on Node.js 22.19 or newer, on Windows, macOS and Linux. For development, install the peer dependencies with `npm install --ignore-scripts`, then run `npm test`. To reproduce the supported combination exactly, install that Pi version explicitly:
+Supported and tested: Pi 1.9.1 on Node.js 22.19 or newer, on Windows, macOS and Linux. For development, install the peer dependencies with `npm install --ignore-scripts`, then run `npm test`.
+
+CI installs the three direct dependencies at those tested versions, which keeps the tested combination stable without committing a lockfile:
 
 ```sh
 npm install --ignore-scripts --no-save @earendil-works/pi-coding-agent@1.9.1 @earendil-works/pi-tui@1.9.1 typebox@1.3.27
 npm test
 ```
 
-CI runs `npm test` on all three platforms against that pinned Pi version, and `node scripts/check-package.mjs` verifies that the packed package still contains every extension and skill the manifest declares. A separate exploratory job runs the same tests against the latest Pi release: a failure there is visible but does not block a change, and either the fix or the supported version is updated afterwards. Ordinary CI downloads no browsers and no upstream skills, and the unit jobs use read-only permissions without credentials.
+That pins the direct dependencies, not the transitive tree or the Node patch release; a lockfile would be needed for exact reproducibility, and this repository deliberately does not commit one. The workflow runs the suite on all three platforms and `node scripts/check-package.mjs` verifies that the packed package still contains every extension and skill the manifest declares. A separate, clearly labelled exploratory job runs the same tests against the latest Pi release: a failure there is visible but does not block a change, and either the fix or the supported version is updated afterwards. Ordinary CI downloads no browsers and no upstream skills, and the unit jobs use read-only permissions without credentials.
 
 Unit tests use local source fixtures and do not download skills or browsers. To check the real independent CLI, set `PI_RC_BROWSER_CLI` to its absolute `playwright-cli.js` path. Also set `PI_RC_BROWSER_SMOKE=1` for the live browser test, with Chrome installed. It uses a temporary local HTML fixture and its own browser session; it does not download a browser.
 
