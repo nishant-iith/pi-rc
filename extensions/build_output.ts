@@ -19,8 +19,9 @@ const libraryRoots = [
 ];
 
 // Lines that carry no diagnostic value: dependency downloads, progress meters, blank lines.
+// Nothing here may match a sentence a build could print as a diagnostic, so a bare "Progress" prefix is not noise.
 const noise = [
-  /^\[INFO\] Download(ing|ed) from\b/, /^Download(ing|ed) (from|:)\b/, /^Progress \(/, /^Progress\b/,
+  /^\[INFO\] Download(ing|ed) from\b/, /^Download(ing|ed) (from|:)\b/, /^Progress \(\d/,
   /^\s*$/, /^\[INFO\] *$/,
 ];
 
@@ -29,17 +30,21 @@ export const bypassed = (env: NodeJS.ProcessEnv = process.env) =>
 
 // A package manager's own output cannot be classified safely, so only real build and test tools are filtered.
 export function detectToolchain(command: string): Toolchain | undefined {
-  const segment = command.trim().split(/[\n;]|&&|\|\|/)[0] ?? "";
-  const tokens = segment.trim().split(/\s+/).filter(Boolean).filter((token) => !/^\w+=/.test(token));
+  // A compound command mixes output from parts this filter cannot classify, so it is never filtered.
+  if (/[\n;|&<>]|\$\(|`/.test(command.trim())) return undefined;
+  const tokens = command.trim().split(/\s+/).filter(Boolean).filter((token) => !/^\w+=/.test(token));
   const base = (token: string | undefined) => (token ?? "").replace(/^.*[\\/]/, "").toLowerCase();
   const first = base(tokens[0]);
   if (["mvn", "mvnw", "mvnw.cmd"].includes(first)) return "maven";
   if (first === "vitest") return "vitest";
   if (first === "jest") return "jest";
   if (first === "npx" || first === "pnpm") {
-    const later = tokens.slice(1).map(base);
-    if (later.includes("vitest")) return "vitest";
-    if (later.includes("jest")) return "jest";
+    // The tool has to be the command being run, not a later word in the argument list.
+    const invoked = tokens.slice(1).filter((token) => !token.startsWith("-"));
+    if (base(invoked[0]) === "exec") invoked.shift();
+    const tool = base(invoked[0]);
+    if (tool === "vitest") return "vitest";
+    if (tool === "jest") return "jest";
   }
   return undefined;
 }
@@ -128,10 +133,9 @@ export function createBuildFilter(options: { writeLog?: (text: string, callId: s
       // Pi may already have saved the complete output; prefer that over a second copy of a truncated one.
       let note: string;
       if (event.details?.fullOutputPath) note = `\n\nFull output: ${event.details.fullOutputPath}`;
-      else if (event.details?.truncation) {
-        note = "\n\nThis is the output Pi returned, which was truncated before filtering" +
-          (event.details.fullOutputError ? `, and the full output could not be saved: ${event.details.fullOutputError}` : "; the full output is not available here");
-      } else {
+      // Pi truncated and could not keep the original: this text is the only evidence left, so leave it alone.
+      else if (event.details?.truncation) return undefined;
+      else {
         try { note = `\n\nFull output: ${log(text, event.toolCallId)}`; }
         catch { return undefined; } // no recoverable original means no filtering
       }
