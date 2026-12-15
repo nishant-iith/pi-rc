@@ -136,7 +136,7 @@ test("the tool explains a missing binary, validates patterns and outlines real o
   const outlined = await nav.outline({ mode: "outline", path: "sample.ts", detail: "digest" }, "/tmp");
   assert.equal(outlined.ok, true);
   assert.equal(outlined.text, digest);
-  assert.deepEqual(calls.at(-1), ["ast-grep", "outline", "--items", "structure", "--view", "digest", "--color", "never", "/tmp/sample.ts"]);
+  assert.deepEqual(calls.at(-1), ["ast-grep", "outline", "--items", "structure", "--view", "digest", "--color", "never", resolve("/tmp", "sample.ts")]);
 
   const invalid = await nav.outline({ mode: "symbol", path: "sample.ts", symbol: "[" }, "/tmp");
   assert.equal(invalid.ok, false);
@@ -159,14 +159,14 @@ test("a member name falls back to scanning members and a failed run reports its 
   assert.equal(found.ok, true);
   assert.match(found.text, /method: bump, label/);
   assert.match(found.text, /--match only covers top-level items/);
-  assert.deepEqual(calls.at(-1), ["ast-grep", "outline", "--items", "structure", "--view", "expanded", "--color", "never", "/tmp/sample.ts"]);
+  assert.deepEqual(calls.at(-1), ["ast-grep", "outline", "--items", "structure", "--view", "expanded", "--color", "never", resolve("/tmp", "sample.ts")]);
 
   const nothing = createCodeNav({
     run: runner([{ stdout: "ast-grep 0.45.3" }, { stdout: "Usage" }, { stdout: "/tmp/sample.ts\nnothing found" }, { stdout: digest }]),
     env: {},
   });
   await nothing.start();
-  assert.equal((await nothing.outline({ mode: "symbol", path: "sample.ts", symbol: "absent" }, "/tmp")).text, "/tmp/sample.ts: nothing found for absent");
+  assert.equal((await nothing.outline({ mode: "symbol", path: "sample.ts", symbol: "absent" }, "/tmp")).text, `${resolve("/tmp", "sample.ts")}: nothing found for absent`);
 
   const failing = createCodeNav({
     run: runner([{ stdout: "ast-grep 0.45.3" }, { stdout: "Usage" }, { code: 1, stderr: "Error: Cannot parse outline item matcher" }]),
