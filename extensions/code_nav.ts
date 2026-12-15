@@ -13,12 +13,9 @@ export const TIMEOUT_MS = 5000;
 export const DEFAULT_MAX_FILE_BYTES = 24 * 1024;
 
 // Extensions ast-grep can outline today, plus the ones outline extractors commonly cover.
-export const defaultTypes = [
-  ".java", ".kt", ".kts", ".scala", ".cs", ".fs", ".swift", ".m", ".mm",
-  ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".vue", ".svelte",
-  ".go", ".rs", ".py", ".rb", ".php", ".lua", ".ex", ".exs", ".dart",
-  ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".zig",
-];
+// Only types this repository can justify. An extension outside the list is never guarded, and the guard
+// fails open everywhere else too: a navigation failure never leaves a read stuck.
+export const defaultTypes = [".java", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".go", ".py", ".rs"];
 
 export const modes = ["outline", "symbol", "imports", "exports"] as const;
 export const details = ["expanded", "signatures", "digest", "names"] as const;
@@ -26,7 +23,7 @@ export type Mode = typeof modes[number];
 export type Detail = typeof details[number];
 
 export interface RunResult { code: number; stdout: string; stderr: string }
-export type Run = (command: string, args: string[], timeout: number) => Promise<RunResult>;
+export type Run = (command: string, args: string[], timeout: number, signal?: AbortSignal) => Promise<RunResult>;
 
 const truthy = (value: string | undefined) => /^(1|true|yes|on)$/i.test(value ?? "");
 const falsy = (value: string | undefined) => /^(0|false|no|off)$/i.test(value ?? "");
@@ -36,15 +33,17 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
   const types = (env.PI_RC_CODE_NAV_TYPES ?? "").split(",").map((type) => type.trim().toLowerCase())
     .filter(Boolean).map((type) => type.startsWith(".") ? type : `.${type}`);
   return {
-    guard: !falsy(env.PI_RC_CODE_NAV),
+    // Intercepting a native read is opt-in: navigation is useful without changing Pi's default behaviour.
+    guard: truthy(env.PI_RC_CODE_NAV_GUARD) && !falsy(env.PI_RC_CODE_NAV),
     maxFileBytes: Number.isFinite(bytes) && bytes > 0 ? bytes : DEFAULT_MAX_FILE_BYTES,
     types: types.length ? types : defaultTypes,
-    binary: env.PI_RC_AST_GREP ?? (process.platform === "win32" ? "ast-grep.cmd" : "ast-grep"),
+    // A .cmd or .bat shim cannot be executed without a shell, so ask for the native executable instead.
+    binary: env.PI_RC_AST_GREP ?? (process.platform === "win32" ? "ast-grep.exe" : "ast-grep"),
   };
 }
 
-export const defaultRun: Run = (command, args, timeout) => new Promise((resolveRun) => {
-  execFile(command, args, { timeout, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+export const defaultRun: Run = (command, args, timeout, signal) => new Promise((resolveRun) => {
+  execFile(command, args, { timeout, maxBuffer: 4 * 1024 * 1024, windowsHide: true, signal }, (error, stdout, stderr) => {
     const code = error ? (typeof (error as NodeJS.ErrnoException).code === "number" ? (error as unknown as { code: number }).code : 1) : 0;
     resolveRun({ code, stdout: String(stdout ?? ""), stderr: String(stderr ?? (error ? error.message : "")) });
   });
@@ -52,6 +51,9 @@ export const defaultRun: Run = (command, args, timeout) => new Promise((resolveR
 
 // Detected once per session: the binary must exist and its outline subcommand must be supported.
 export async function detect(run: Run, binary: string) {
+  if (/\.(cmd|bat)$/i.test(binary)) {
+    return { available: false as const, reason: `\`${binary}\` is a Windows shell shim, which cannot be run without a shell; point PI_RC_AST_GREP at ast-grep.exe` };
+  }
   const version = await run(binary, ["--version"], TIMEOUT_MS).catch(() => undefined);
   if (!version || version.code !== 0) return { available: false as const, reason: `\`${binary}\` was not found or did not run` };
   const outline = await run(binary, ["outline", "--help"], TIMEOUT_MS).catch(() => undefined);
@@ -94,12 +96,16 @@ export function outlineArgs(mode: Mode, path: string, options: { symbol?: string
 // `--match` only looks at top-level items, so a member name finds nothing. Retry without it and
 // keep the member lines that match, which is what the caller was after.
 export function memberMatches(text: string, pattern: string) {
-  let matcher: RegExp;
+  // A pathological pattern must never scan an unbounded line, so drop overlong lines before matching either way.
+  const members = text.split("\n").filter((line) => line.length <= 4000 && /^\s{2,}\S/.test(line));
+  // Literal first, then a bounded regular expression.
+  const literal = members.filter((line) => line.includes(pattern));
+  if (literal.length) return [text.split("\n")[0], ...literal];
+  let matcher: RegExp | undefined;
   try { matcher = new RegExp(pattern); } catch { return []; }
-  const lines = text.split("\n");
-  const members = lines.filter((line) => /^\s{2,}\S/.test(line) && matcher.test(line));
-  if (!members.length) return [];
-  return [lines[0], ...members];
+  const matched = members.filter((line) => matcher!.test(line));
+  if (!matched.length) return [];
+  return [text.split("\n")[0], ...matched];
 }
 
 export const wholeFileReason = (path: string, bytes: number) => [
@@ -129,7 +135,7 @@ export function createCodeNav(options: { run: Run; env?: NodeJS.ProcessEnv }) {
   const settings = config(options.env);
   let available = false;
   let reason = "";
-  let selectedTools: string[] = [];
+  let activeTools: string[] = [];
   return {
     settings,
     get available() { return available; },
@@ -140,13 +146,13 @@ export function createCodeNav(options: { run: Run; env?: NodeJS.ProcessEnv }) {
       reason = detected.available ? "" : detected.reason;
       return detected;
     },
-    setSelectedTools(tools: string[]) { selectedTools = tools; },
+    setActiveTools(tools: string[]) { activeTools = tools; },
     guard(input: { path: string; offset?: number; limit?: number }, cwd: string) {
-      // An explicit allowlist that omits code_nav means the model cannot navigate, so never block.
-      const allowed = selectedTools.length === 0 || selectedTools.includes("code_nav");
+      // An active tool set that omits code_nav means the model cannot navigate, so never block.
+      const allowed = activeTools.length === 0 || activeTools.includes("code_nav");
       return guardDecision(input, { available, allowed, cwd, settings });
     },
-    async outline(input: { mode: Mode; path: string; symbol?: string; detail?: Detail }, cwd: string) {
+    async outline(input: { mode: Mode; path: string; symbol?: string; detail?: Detail }, cwd: string, signal?: AbortSignal) {
       if (!available) return { ok: false as const, text: `${installHint}\nDetected: ${reason}` };
       if (input.mode === "symbol") {
         if (!input.symbol?.trim()) return { ok: false as const, text: "mode symbol needs a symbol name or pattern." };
@@ -155,14 +161,20 @@ export function createCodeNav(options: { run: Run; env?: NodeJS.ProcessEnv }) {
         }
       }
       const path = isAbsolute(input.path) ? input.path : resolve(cwd, input.path);
-      const result = await options.run(settings.binary, outlineArgs(input.mode, path, input), TIMEOUT_MS)
+      if (signal?.aborted) return { ok: false as const, text: "code_nav was cancelled." };
+      // One deadline covers the fallback run too, so a slow binary cannot double the wait.
+      const deadline = Date.now() + TIMEOUT_MS;
+      const remaining = () => Math.max(250, deadline - Date.now());
+      const result = await options.run(settings.binary, outlineArgs(input.mode, path, input), remaining(), signal)
         .catch((error) => ({ code: 1, stdout: "", stderr: String(error) }));
-      if (result.code !== 0) {
-        if (/nothing found/i.test(`${result.stdout}${result.stderr}`)) return { ok: true as const, text: `${path}: nothing found` };
+      const nothingFound = /nothing found/i.test(`${result.stdout}${result.stderr}`);
+      if (result.code !== 0 && !nothingFound) {
         return { ok: false as const, text: `code_nav failed for ${path}: ${result.stderr.trim() || result.stdout.trim() || `exit ${result.code}`}` };
       }
-      if (input.mode === "symbol" && input.symbol && /nothing found/i.test(result.stdout)) {
-        const fallback = await options.run(settings.binary, ["outline", "--items", "structure", "--view", "expanded", "--color", "never", path], TIMEOUT_MS)
+      if (nothingFound && input.mode !== "symbol") return { ok: true as const, text: `${path}: nothing found` };
+      if (input.mode === "symbol" && input.symbol && nothingFound) {
+        if (signal?.aborted) return { ok: false as const, text: "code_nav was cancelled." };
+        const fallback = await options.run(settings.binary, ["outline", "--items", "structure", "--view", "expanded", "--color", "never", path], remaining(), signal)
           .catch(() => ({ code: 1, stdout: "", stderr: "" }));
         const members = fallback.code === 0 ? memberMatches(fallback.stdout, input.symbol) : [];
         return members.length
@@ -185,8 +197,9 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
-  pi.on("before_agent_start", (event) => {
-    nav.setSelectedTools(event.systemPromptOptions.selectedTools ?? []);
+  // Pi's active tool set is the authority: it can change after startup, so read it at interception.
+  pi.on("before_agent_start", () => {
+    nav.setActiveTools(pi.getActiveTools());
   });
 
   pi.registerTool({
@@ -201,14 +214,15 @@ export default function (pi: ExtensionAPI) {
       detail: Type.Optional(Type.Union(details.map((detail) => Type.Literal(detail)), { description: "How much to show per item; digest is the default" })),
     }),
     executionMode: "sequential",
-    async execute(_id, params, _signal, _onUpdate, ctx) {
-      const result = await nav.outline(params, ctx.cwd);
-      return { content: [{ type: "text" as const, text: result.text }], details: { mode: params.mode, ok: result.ok } };
+    async execute(_id, params, signal, _onUpdate, ctx) {
+      const result = await nav.outline(params, ctx.cwd, signal);
+      return { content: [{ type: "text" as const, text: result.text }], isError: !result.ok, details: { mode: params.mode, ok: result.ok } };
     },
   });
 
   pi.on("tool_call", (event, ctx) => {
     if (event.toolName !== "read") return undefined;
+    nav.setActiveTools(pi.getActiveTools());
     const reason = nav.guard(event.input as { path: string; offset?: number; limit?: number }, ctx.cwd);
     return reason ? { block: true, reason } : undefined;
   });
