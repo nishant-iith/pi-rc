@@ -66,6 +66,10 @@ const jestOutput = [
 
 test("only real build and test tools are recognised", () => {
   assert.equal(detectToolchain("./mvnw -q test"), "maven");
+  assert.equal(detectToolchain("mvn test && cat build.log"), undefined, "a compound command is never filtered");
+  assert.equal(detectToolchain("mvn test | tail -20"), undefined);
+  assert.equal(detectToolchain("npx --yes vitest run"), "vitest");
+  assert.equal(detectToolchain("npx some-tool --include jest"), undefined, "the tool must be the command, not a later word");
   assert.equal(detectToolchain("npx vitest run tests/a.test.ts"), "vitest");
   assert.equal(detectToolchain("pnpm exec jest --watch=false"), "jest");
   assert.equal(detectToolchain("ls -la"), undefined);
@@ -145,10 +149,9 @@ test("Pi's own full-output path is reused instead of writing a second copy", () 
   assert.match(withPath.content[0].text, /Full output: \/tmp\/pi-bash-abc\.log/);
   assert.deepEqual(writes, [], "no second log when Pi saved the original");
 
-  const truncated = filter({ ...base, details: { truncation: { truncated: true }, fullOutputError: "disk full" } }) as { content: { text: string }[] };
-  assert.match(truncated.content[0].text, /truncated before filtering/);
-  assert.match(truncated.content[0].text, /disk full/);
-  assert.deepEqual(writes, [], "and none when Pi could not save it either");
+  const truncated = filter({ ...base, details: { truncation: { truncated: true }, fullOutputError: "disk full" } });
+  assert.equal(truncated, undefined, "with no recoverable original, the Pi result is returned untouched");
+  assert.deepEqual(writes, [], "and no log is written when Pi could not save it either");
 
   const plain = filter(base) as { content: { text: string }[] };
   assert.match(plain.content[0].text, /Full output: \/tmp\/should-not-be-used\.log/);
