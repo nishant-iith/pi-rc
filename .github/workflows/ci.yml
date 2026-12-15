@@ -102,4 +102,3 @@ jobs:
       - name: Check the packed manifest and contents
         timeout-minutes: 5
         run: node scripts/check-package.mjs
-
