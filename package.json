@@ -5,36 +5,15 @@
     "type": "git",
     "url": "git+https://github.com/nishant-iith/pi-rc.git"
   },
-  "files": [
-    "extensions/",
-    "skills/",
-    "rules/",
-    "licenses/",
-    "tests/",
-    "README.md",
-    "SOURCES.md",
-    "CHANGELOG.md",
-    "LICENSE"
-  ],
+  "files": ["extensions/", "skills/", "rules/", "licenses/", "tests/", "README.md", "SOURCES.md", "CHANGELOG.md", "LICENSE"],
   "description": "A minimal personal Pi setup. Native extensions, no harness fork.",
-  "keywords": [
-    "pi-package"
-  ],
+  "keywords": ["pi-package"],
   "type": "module",
-  "scripts": {
-    "test": "node --test tests/*.test.ts"
-  },
+  "scripts": { "test": "node --test tests/*.test.ts" },
   "license": "MIT",
   "pi": {
-    "extensions": [
-      "./extensions/footer.ts",
-      "./extensions/questions.ts",
-      "./extensions/code_nav.ts",
-      "./extensions/skills.ts"
-    ],
-    "skills": [
-      "./skills/ama"
-    ]
+    "extensions": ["./extensions/footer.ts", "./extensions/questions.ts", "./extensions/code_nav.ts", "./extensions/skills.ts"],
+    "skills": ["./skills/ama"]
   },
   "dependencies": {
     "proper-lockfile": "4.1.2"
