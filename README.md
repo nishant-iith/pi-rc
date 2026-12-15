@@ -133,6 +133,30 @@ Works on Windows, macOS, and supported Linux environments. **Browser binaries ar
 
 The upstream skill, references, and executable stay together in the independent package—not in pi-rc. Pi-specific invocation and browser safety rules live only in our local rule file. See [sources](SOURCES.md) and the [retained Apache-2.0 notice](licenses/playwright-cli-Apache-2.0.txt).
 
+## Code navigation
+
+`code_nav` outlines a source file with the optional external [ast-grep](https://ast-grep.github.io/) binary, so a large file can be read by line range instead of in full.
+
+```text
+code_nav mode=outline path=src/main.ts
+code_nav mode=symbol path=src/main.ts symbol=handleRequest detail=signatures
+code_nav mode=imports path=src/main.ts
+code_nav mode=exports path=src/main.ts detail=names
+```
+
+Modes map to `ast-grep outline --items` (structure, imports, exports) and detail levels to `--view` (names, signatures, digest, expanded). A symbol pattern is passed as a single argument, never through a shell, and an invalid pattern is rejected with a clear message. `--match` only covers top-level items, so when it finds nothing the extension retries with expanded output and returns the members that match. Output is capped at 120 lines or 8 KB with a hint to narrow the request, and a run is killed after 5 seconds.
+
+**The binary is not installed for you.** Without it, `code_nav` explains how to install ast-grep and the read guard stays off; nothing else changes. Install it yourself (`npm install -g @ast-grep/cli`, `cargo install ast-grep`, or a package manager) and restart Pi.
+
+The read guard blocks a `read` call only when the file is a supported source type above the size threshold and neither `offset` nor `limit` was given. It then asks for `code_nav` first and a targeted range; passing `offset` and `limit` is the explicit way to read a large file in full. The guard is skipped when the model's tool allowlist excludes `code_nav`, and it never blocks for unsupported file types or unreadable paths.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `PI_RC_AST_GREP` | `ast-grep` | Binary or absolute path to use |
+| `PI_RC_CODE_NAV_MAX_BYTES` | `24576` | Whole-file read threshold |
+| `PI_RC_CODE_NAV_TYPES` | common source types | Comma-separated extensions the guard covers |
+| `PI_RC_CODE_NAV` | on | `0`, `false` or `off` disables the guard; the tool keeps working |
+
 ## Keeping our rules through upstream updates
 
 ```text
@@ -153,7 +177,7 @@ Upstream updates do not replace our rules. A pi-rc package update still can; kee
 
 Contributions should preserve Pi's native behavior and demonstrate practical benefit with minimal complexity. See [CONTRIBUTING.md](CONTRIBUTING.md) for research, scope, testing and review guidelines.
 
-The footer, native-question, and small skill-setup extensions are installed, plus AMA, our local rules, and the existing settings-locking dependency. The setup independently installs the three selected upstream packages, giving four default skills (Ponytail, Ponytail Review, Playwright CLI, AMA). The only added tool is `pi_rc_question`; built-in tools and tool settings are left unchanged. No global instruction replacement, model pinning, themes, MCP server, or credentials. Other custom-footer extensions compete for the same footer slot; enable only one.
+The footer, native-question, and small skill-setup extensions are installed, plus AMA, our local rules, and the existing settings-locking dependency. The setup independently installs the three selected upstream packages, giving four default skills (Ponytail, Ponytail Review, Playwright CLI, AMA). Two tools are added: `pi_rc_question` and the optional `code_nav`, which needs the external ast-grep binary. Built-in tools and tool settings are left unchanged. No global instruction replacement, model pinning, themes, MCP server, or credentials. Other custom-footer extensions compete for the same footer slot; enable only one.
 
 Remove pi-rc with `pi remove <the-source-you-installed>`, then `/reload`. Independent upstream packages remain; use `pi config` to select their original resources or `pi remove <source>` to uninstall them separately. Explicitly selected native compaction settings also remain; restore the backup or edit `compaction.modelOverrides` to undo them.
 
