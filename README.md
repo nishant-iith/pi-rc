@@ -133,6 +133,21 @@ Works on Windows, macOS, and supported Linux environments. **Browser binaries ar
 
 The upstream skill, references, and executable stay together in the independent package—not in pi-rc. Pi-specific invocation and browser safety rules live only in our local rule file. See [sources](SOURCES.md) and the [retained Apache-2.0 notice](licenses/playwright-cli-Apache-2.0.txt).
 
+## Build output
+
+Long build and test output is condensed before it reaches the model, and the untouched original is kept in a log.
+
+- Applies only to recognised commands: Maven (`mvn`, `mvnw`), Vitest, Jest, and npm/pnpm/yarn/bun. Unrecognised output is returned exactly as it came in.
+- Runs only when the output is at least 800 bytes or 15 lines.
+- Maven success keeps `BUILD SUCCESS`/`BUILD FAILURE`, the `Tests run:` counts, total time and a warning count. Maven failure drops download and startup noise and collapses only stack frames from known third-party roots into `[N library frames omitted]`; every other frame, error line and `Caused by:` chain survives.
+- Vitest and Jest keep their real summaries, failing tests, assertion details and non-library frames. A non-zero exit is never summarised into a pass.
+- Package-manager progress noise is dropped; the script's own output survives.
+- If filtering would leave fewer than three lines, the last 40 lines are kept instead.
+- The full original output goes to `pi-build-<callId>.log` in the system temp directory with owner-only permissions, and its path is appended to the condensed result. Nothing deletes those files for you; clear them with your temp directory.
+- `RAW=1` or `DEBUG=1` bypasses filtering.
+
+Exit status, cancellation and truncation metadata are untouched: only the text content is replaced, and only when the log was written successfully.
+
 ## Keeping our rules through upstream updates
 
 ```text
