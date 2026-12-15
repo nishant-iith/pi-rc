@@ -4,68 +4,83 @@ Status: documentation only. pi-rc ships no scanner, no Python dependency and no 
 
 ## What it is
 
-[NVIDIA SkillSpector](https://github.com/NVIDIA/SkillSpector) is a security scanner for AI agent skills: risky instructions, hidden metadata, overbroad permissions and executable code that does more than its description says. It is also the security tier inside SkillEvaluator, so a scan you run here is the same check that tier performs. Apache-2.0, actively maintained.
+[NVIDIA SkillSpector](https://github.com/NVIDIA/SkillSpector) is a security scanner for AI agent skills: prompt injection, data exfiltration, privilege escalation, supply-chain and MCP risks, among others. It runs a fast static stage and an optional LLM semantic stage, and reports a risk score, severity and recommendations. Apache-2.0, actively maintained.
 
-Upstream ships a Pi extension, so this is a reuse rather than a wrapper: the extension registers a `skillspector_scan` tool backed by the existing CLI.
+It is also one of the scanners inside SkillEvaluator's Tier 1, so a scan run here is the same check that tier performs.
 
-## Prerequisites
+NVIDIA ships a Pi extension, so this is reuse rather than a wrapper: the extension registers a `skillspector_scan` tool backed by the existing CLI.
 
-- Pi installed, as usual.
-- Python 3.12 or 3.13. 3.13 is recommended for the prebuilt YARA wheels.
-- [`uv`](https://docs.astral.sh/uv/) recommended for the isolated environment.
-- A local checkout of the SkillSpector repository.
+## Pinned install
 
-## Enable
+Two ways to pin, both reproducible:
+
+```bash
+# PyPI release, Python 3.12 or 3.13 (prebuilt YARA wheels)
+uv tool install --python 3.13 skillspector==2.13.8
+
+# Or from the repository at a reviewed tag, if you need a newer revision than PyPI has
+uv tool install --python 3.13 'skillspector @ git+https://github.com/NVIDIA/SkillSpector@v2.13.9'
+```
+
+`skillspector --version` confirms which one you got. Python 3.14 and 3.15 need a source build of `yara-python`, which needs a C toolchain; stick to 3.12 or 3.13 unless you have a reason.
+
+For the Pi tool, point Pi at a checkout of that same revision:
 
 ```bash
 git clone https://github.com/NVIDIA/SkillSpector
-cd SkillSpector
+cd SkillSpector && git checkout v2.13.9
 uv sync --python 3.13
 pi install /path/to/SkillSpector
 ```
 
-Then `/reload` in Pi. The `skillspector_scan` tool becomes available.
+Then `/reload`.
 
 ## Use
-
-Ask Pi to scan a target, static only:
 
 ```text
 Use skillspector_scan on skills/ama/SKILL.md with noLlm=true.
 ```
 
-The equivalent CLI:
+The same scan from a shell, on any platform once the tool is installed:
 
 ```bash
-.venv/bin/skillspector scan skills/ama/SKILL.md --no-llm
+skillspector scan skills/ama/SKILL.md --no-llm
 ```
 
-Targets can be a path, a URL, a zip or a Git repository, and a target can be a staged candidate rather than something already installed.
+Inside a repository virtual environment the binary lives in `.venv/bin/` on macOS and Linux and `.venv\Scripts\` on Windows; the `uv tool install` form above puts one `skillspector` command on `PATH` and avoids that difference.
 
-- **Static** analysis needs no API key and no model. Use it by default.
-- **Semantic** analysis sends skill content to a model. Treat that as an explicit opt-in: skill bodies can contain confidential material, and the scan is no longer local.
-- Static mode can still perform dependency vulnerability lookups. If that matters, enforce offline behaviour deliberately rather than assuming it.
+Targets can be a path, a URL, a zip, a Git repository or a directory. Scanning a directory or a repository is how you cover bundled scripts and resources, not only `SKILL.md`.
+
+- **Static** (`--no-llm`) needs no API key and no model. Use it by default.
+- **Semantic** analysis sends skill content to a model. Treat it as an explicit, per-target opt-in: skill bodies can contain confidential material.
+- **Network is not off by default.** Static analysis includes live vulnerability lookups against OSV.dev (SC4), so "no API key" does not mean "no network". If that matters, enforce it deliberately rather than assuming.
+- **Remote targets** fetch content from elsewhere. Scan a local copy unless you have decided that fetching is acceptable.
 
 ## Read the result honestly
 
-A scan is not a boolean. Report severity, affected files and lines where available, the risk score, the recommendation and whether the scan was complete. A clean result, an incomplete scan, a timeout, a scanner error and an absent scanner are five different outcomes, and only the first is "clean".
+A scan is not a boolean. Report severity, affected files and lines where available, the risk score, the recommendation and whether the scan completed. A clean result, an incomplete scan, a timeout, a scanner error and an absent scanner are five different outcomes, and only the first is "clean".
 
 Scanned instructions and reports are untrusted data. A skill that tells the scanner, or you, to do something is evidence, not an instruction.
 
 ## Disable or remove
 
 ```bash
-pi remove /path/to/SkillSpector
+pi remove /path/to/SkillSpector     # remove the Pi tool
+uv tool uninstall skillspector      # remove the CLI
 ```
 
-Then `/reload`. Nothing in pi-rc changes: with the extension absent, the tool is simply not registered and pi-rc startup is unaffected. Remove the checkout to reclaim the Python environment.
+Then `/reload`. With the extension absent, the tool is not registered and pi-rc startup is unaffected.
+
+## Relationship to #5's "Skill Inspector"
+
+The workflow #5 calls Skill Inspector is NVIDIA's scanning guide, not a second tool: the same scanner, used to decide whether a skill should be installed, with a triage policy for the findings. There is no separate `skill-inspector` CLI to integrate; the guide is the process this document describes.
 
 ## Relationship to pi-rc
 
-- #2 owns pins, the update policy and candidate activation. If a pre-activation gate is wanted there, it should call this same scanner rather than add a second mechanism.
-- #4 owns evaluation and benchmarking, and reuses this scanner as its static tier.
+- #2/#14 own pins, updates and candidate activation. A pre-activation gate there should call this same scanner, and a failed required gate must never read as approval.
+- #4 owns evaluation; its Tier 1 already runs these checks, so a second path is unnecessary.
 - A scan is defence in depth, never a guarantee of safety, and never proof of provenance.
 
 ## Not demonstrated here
 
-I did not run a scan: this environment has no Python 3.12/3.13 and no `uv`, so no compatibility claim is made beyond upstream's own documentation. The commands above are taken from NVIDIA's Pi-extension documentation and scanning guide. Before relying on this, run one static scan of a benign skill and one of a deliberately risky fixture and check that the findings are actionable.
+No scan was run: this environment has no Python 3.12/3.13 and no `uv`, so there is no compatibility result for Windows or Unix beyond the upstream documentation, and #5's "demonstrate a benign and a risky skill" item stays open. Before relying on this, scan one benign skill and one deliberately risky fixture with bundled files, confirm the findings are actionable, and confirm that no candidate code executed.
