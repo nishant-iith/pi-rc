@@ -217,10 +217,47 @@ test("unpinned defaults from earlier releases are migrated to the reviewed pins,
     ]);
     assert.equal(saved.theme, "light");
     assert.equal(f.installs.length, 3, "already configured sources are not reinstalled");
+    assert.deepEqual(f.updates, [skillPackages[0].source, skillPackages[1].source], "each migrated pin reconciles the installed copy");
     assert.equal(f.notes.length, 1);
     assert.match(f.notes[0], /Pinned upstream skills/);
     assert.match(f.notes[0], /4b36f09/);
     assert.deepEqual(f.warnings, []);
+  } finally { await f.close(); }
+});
+
+test("a source that only looks like a default is left alone", async () => {
+  const f = await fixture();
+  try {
+    await f.start();
+    const path = join(f.directory, "settings.json");
+    const variant = { source: "git:https://github.com/DietrichGebert/ponytail", skills: [] };
+    const saved = JSON.parse(await readFile(path, "utf8"));
+    saved.packages = [variant, ...saved.packages.slice(1)];
+    await writeFile(path, JSON.stringify(saved));
+    const before = await readFile(path, "utf8");
+    await f.start();
+    assert.equal(await readFile(path, "utf8"), before, "only the exact legacy sources are migrated");
+    assert.deepEqual(f.notes, []);
+    assert.deepEqual(f.updates, []);
+  } finally { await f.close(); }
+});
+
+test("a pin that cannot be reconciled is rolled back instead of claimed", async () => {
+  const f = await fixture();
+  try {
+    await f.start();
+    const path = join(f.directory, "settings.json");
+    await writeFile(path, JSON.stringify({ packages: [{ source: "git:github.com/DietrichGebert/ponytail", skills: [] }] }));
+    f.update.mock.mockImplementation(async () => { throw new Error("Cannot move checkout"); });
+    await f.start();
+    const saved = JSON.parse(await readFile(path, "utf8"));
+    const sources = saved.packages.map((entry: { source: string } | string) => typeof entry === "string" ? entry : entry.source);
+    assert.ok(sources.includes("git:github.com/DietrichGebert/ponytail"), "the unenforced pin is not left in settings");
+    assert.ok(!sources.includes(skillPackages[0].source), "the pinned source is rolled back");
+    assert.equal(f.warnings.length, 1);
+    assert.match(f.warnings[0], /could not move the installed copy to 4b36f09/);
+    assert.match(f.warnings[0], /Cannot move checkout/);
+    assert.deepEqual(f.notes, [], "nothing is announced as pinned");
   } finally { await f.close(); }
 });
 
@@ -237,7 +274,7 @@ test("/pi-rc update reports changed and unchanged pins and refuses to run offlin
     await handler!("update", f.ctx);
     assert.equal(f.updates.length, 3);
     assert.match(f.notes.at(-1)!, /npm:@playwright\/cli 0\.1\.26 -> 0\.2\.0/);
-    assert.match(f.notes.at(-1)!, /unchanged \(pinned at 4b36f09\)/);
+    assert.match(f.notes.at(-1)!, /no change \(configured at 4b36f09; pi-rc requests 4b36f09\)/);
     assert.equal(f.reloads, 1, "reload once after a successful update");
     process.env.PI_OFFLINE = "1";
     f.updates.length = 0;
