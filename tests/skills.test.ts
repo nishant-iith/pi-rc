@@ -287,6 +287,7 @@ test("AMA includes requested grilling; our focused safety and testing additions 
   assert.ok(!ama.includes("/skill:grill-me"));
   assert.ok(!existsSync(new URL("skills/grill-me/", root)));
   assert.match(text("rules/ponytail.md"), /observe a regression test fail on that symptom/);
+  assert.match(text("rules/ponytail.md"), /do not present a check as passing when it ran before the last edit/);
   assert.match(text("rules/ponytail-review.md"), /missing or partial requirements and unrequested additions/);
   assert.match(text("rules/playwright-cli.md"), /Browser binaries are not downloaded/);
 });
