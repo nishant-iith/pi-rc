@@ -1,41 +1,48 @@
 # Evaluation: NVIDIA SkillEvaluator for skill validation and benchmarks
 
-Status: evaluation only. No dependency, no automatic model calls, no CI job added. Related: #2 (pins), #5 (scanner), #4 (this note).
+Status: evaluation only. No dependency, no automatic model calls, no CI job added. Related: #2/#14 (pins), #5 (scanner), #4 (this note).
 
 ## What it is
 
-[SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) is a multi-tier framework for evaluating agent skills, published on PyPI as `skillevaluator` (current release 1.4.0, Apache-2.0 ecosystem). The tiers matter because they cost very different things:
+[SkillEvaluator](https://github.com/NVIDIA/SkillEvaluator) checks agent skills and measures a skill's effect on task results. PyPI package `skillevaluator`, reviewed release tag `v1.4.0` (`38ff45ea…`). Apache-2.0, actively maintained, with reusable CI templates.
 
-| Tier | What it does | Cost |
+### Tiers, as documented upstream
+
+| Tier | What it runs | Cost |
 | --- | --- | --- |
-| Static | Quality checks, security scan (the SkillSpector checks from #5), overlap between skills | Local, no model, no API key |
-| Synthetic | Generates test data for a skill | Local, no model |
-| Live | Runs the same task with and without the skill on a real agent, then compares | Model calls, real money, needs credentials |
+| Tier 1 | Validation: quality, schema, version, PII, license, Unicode and script linting, Harness Check, plus security and code integrity via SkillSpector, Gitleaks, Bandit and optional Semgrep, plus an opt-in dependency/CVE audit | Mostly local; `--llm` adds model checks |
+| Tier 2 | Semantic deduplication and overlap between skills | May need an embedding provider, which is a network and cost dependency |
+| Tier 3 | Live agent evaluation: run tasks with and without the skill | Model calls, Docker by default, real money |
 
-## What is worth using now
+An earlier draft of this note described Tier 1 as a single "static" tier and called the first two tiers "local and free". Both were wrong: Tier 1 is a set of eleven checks with several scanners, and Tier 2 can need a provider.
 
-The static tier, and it is already reachable: #5 documents installing NVIDIA's Pi extension for the same scanner, so running it through SkillEvaluator as well would be a second path to one check. That is exactly what #2 and #5 ask to avoid.
+## Reproducible minimal path
 
-The genuinely new capability is the live tier: an A/B run that answers "did this skill help". That is worth having, and it is also the part that must never run by itself.
+The working command is documented upstream and is what a first evaluation should use:
 
-## Why no workflow in this change
+```bash
+python -m pip install "skillevaluator[all]>=1.4.0"
+skillevaluator validate path/to/skill --tiers 1
+```
 
-- The issue forbids automatic paid model calls and requires opt-in, least-privilege, timeouts and protected credentials. A workflow that runs the live tier on every push violates that.
-- The deterministic part is already covered by the scanner integration in #5, so adding a second pipeline here would duplicate it.
-- I could not verify SkillEvaluator's current CLI surface against the pinned 1.4.0 release from this environment, and a workflow built on a guessed command line would be worse than none.
+`--tiers 1,2` adds deduplication; dropping `--tiers` runs all three, and Tier 3 needs a model key and Docker. For a pinned install, use the release tag: `python -m pip install "skillevaluator[all] @ git+https://github.com/NVIDIA/SkillEvaluator@v1.4.0"`.
 
-So the honest state is: documented, not automated. A pinned, `workflow_dispatch`-only job can be added once the CLI is verified against that release, with no secrets in the default path, a hard timeout and sanitized artifacts.
+## CI: reuse the templates, do not hand-write a pipeline
+
+NVIDIA publishes reusable CI templates for this (`ci/templates` in the repository, documented under repository integration), including a Tier 1-only setup that needs no model key. That is the right starting point for #4's workflow requirement, and it is the reason this change adds no workflow of its own: a hand-written job would duplicate a maintained one, and I have not verified the template's current inputs.
+
+What any workflow here must still respect, from the issue: opt-in, least privilege, timeouts, no secrets exposed to PR or skill code, sanitized artifacts, and no automatic paid calls.
 
 ## If a live evaluation is run
 
 What makes the result trustworthy, in the order the issue asks for it:
 
 1. Correctness first: task success and the project's own tests, not a rubric score.
-2. Identical model, provider, reasoning level, Pi version, task snapshot, tool permissions and budget between the with-skill and without-skill runs.
-3. Repeated runs, with variance reported, not a single lucky pass.
-4. Record the evaluator version, the skill revision (the pin from #2) and the raw numbers: tool calls, tokens including cached tokens where available, latency, cost.
-5. Report failures and limitations. Do not gate a change on a noisy score until the noise is understood.
+2. Identical model, provider, reasoning level, Pi version, task snapshot, tool permissions and budget between with-skill and without-skill runs.
+3. Repeated runs with variance reported, not a single pass.
+4. Record the evaluator version and the skill revision (the pin from #2), plus raw numbers: tool calls, tokens including cached tokens where available, latency and cost.
+5. Report failures and limitations, and do not gate a change on a noisy score before the noise is understood.
 
 ## What this note does not claim
 
-No benchmark was run and no speedup, token saving or quality gain is claimed. The tiers and their costs come from the upstream documentation; the release number is the current PyPI version. Any live comparison is a separate, explicitly funded task.
+No benchmark was run and no speedup, token saving or quality gain is claimed. The tier descriptions come from the upstream README and its Tier 1 reference; the release tag and PyPI package are verified, the CLI was not executed here. #4 stays open until a working minimal evaluation runs and a comparison against vanilla Pi and current pi-rc is done.
