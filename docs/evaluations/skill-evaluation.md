@@ -21,11 +21,18 @@ An earlier draft of this note described Tier 1 as a single "static" tier and cal
 The working command is documented upstream and is what a first evaluation should use:
 
 ```bash
-python -m pip install "skillevaluator[all]>=1.4.0"
+python -m pip install "skillevaluator==1.4.0"
+skillevaluator doctor --tier 1
 skillevaluator validate path/to/skill --tiers 1
 ```
 
-`--tiers 1,2` adds deduplication; dropping `--tiers` runs all three, and Tier 3 needs a model key and Docker. For a pinned install, use the release tag: `python -m pip install "skillevaluator[all] @ git+https://github.com/NVIDIA/SkillEvaluator@v1.4.0"`.
+The base install is the smallest Tier 1 install: `pyproject.toml` at that release carries the Tier 1 scanners as ordinary dependencies and keeps the LLM stack, Tier 2 and Tier 3 behind the `llm`, `tier2` and `tier3` extras. `[all]` is not needed for Tier 1 and pulls the whole LLM stack.
+
+An exact version, not a lower bound: `>=1.4.0` would float, and even a tag does not freeze the transitive tree. For a commit-pinned install, `python -m pip install "skillevaluator @ git+https://github.com/NVIDIA/SkillEvaluator@38ff45ea3e78c87f7f55db996a69ad239ee9cc88"`.
+
+`doctor --tier 1` probes each Tier 1 scanner and reports which are missing before `validate` runs, so an absent scanner shows up as an incomplete check rather than as a pass. `--tiers 1,2` adds deduplication; dropping `--tiers` runs all three, and Tier 3 needs a model key and Docker.
+
+Not verified here: whether Tier 3 has a native Pi adapter. The release documents a harness/agent layer and Docker by default; I did not confirm that any adapter targets Pi, so a live run against Pi must not be assumed to work.
 
 ## CI: reuse the templates, do not hand-write a pipeline
 
