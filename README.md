@@ -151,6 +151,8 @@ Upstream updates do not replace our rules. A pi-rc package update still can; kee
 
 ## Scope
 
+Contributions should preserve Pi's native behavior and demonstrate practical benefit with minimal complexity. See [CONTRIBUTING.md](CONTRIBUTING.md) for research, scope, testing and review guidelines.
+
 The footer, native-question, and small skill-setup extensions are installed, plus AMA, our local rules, and the existing settings-locking dependency. The setup independently installs the three selected upstream packages, giving four default skills (Ponytail, Ponytail Review, Playwright CLI, AMA). The only added tool is `pi_rc_question`; built-in tools and tool settings are left unchanged. No global instruction replacement, model pinning, themes, MCP server, or credentials. Other custom-footer extensions compete for the same footer slot; enable only one.
 
 Remove pi-rc with `pi remove <the-source-you-installed>`, then `/reload`. Independent upstream packages remain; use `pi config` to select their original resources or `pi remove <source>` to uninstall them separately. Explicitly selected native compaction settings also remain; restore the backup or edit `compaction.modelOverrides` to undo them.
