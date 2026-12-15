@@ -93,19 +93,13 @@ export function outlineArgs(mode: Mode, path: string, options: { symbol?: string
   return args;
 }
 
-// `--match` only looks at top-level items, so a member name finds nothing. Retry without it and
-// keep the member lines that match, which is what the caller was after.
-export function memberMatches(text: string, pattern: string) {
-  // A pathological pattern must never scan an unbounded line, so drop overlong lines before matching either way.
-  const members = text.split("\n").filter((line) => line.length <= 4000 && /^\s{2,}\S/.test(line));
-  // Literal first, then a bounded regular expression.
-  const literal = members.filter((line) => line.includes(pattern));
-  if (literal.length) return [text.split("\n")[0], ...literal];
-  let matcher: RegExp | undefined;
-  try { matcher = new RegExp(pattern); } catch { return []; }
-  const matched = members.filter((line) => matcher!.test(line));
-  if (!matched.length) return [];
-  return [text.split("\n")[0], ...matched];
+// `--match` only looks at top-level items, so a member name finds nothing. Retry without it and keep the
+// member lines that match. Matching is literal on purpose: no regular expression ever runs over file
+// content, so a pathological pattern cannot stall the event loop.
+export function memberMatches(text: string, name: string) {
+  const lines = text.split("\n");
+  const members = lines.filter((line) => /^\s{2,}\S/.test(line) && line.includes(name));
+  return members.length ? [lines[0], ...members] : [];
 }
 
 export const wholeFileReason = (path: string, bytes: number) => [
@@ -134,49 +128,68 @@ export function guardDecision(input: { path: string; offset?: number; limit?: nu
 export function createCodeNav(options: { run: Run; env?: NodeJS.ProcessEnv }) {
   const settings = config(options.env);
   let available = false;
+  let detected = false;
   let reason = "";
   let activeTools: string[] = [];
+  // Files navigation could not handle. The guard stops blocking them, so a failed outline never leaves a read stuck.
+  const failed = new Set<string>();
+
   return {
     settings,
     get available() { return available; },
     get reason() { return reason; },
+    // Detection is lazy: nothing runs until something actually navigates.
     async start(run = options.run) {
-      const detected = await detect(run, settings.binary);
-      available = detected.available;
-      reason = detected.available ? "" : detected.reason;
-      return detected;
+      if (detected) return { available, reason };
+      const result = await detect(run, settings.binary);
+      detected = true;
+      available = result.available;
+      reason = result.available ? "" : result.reason;
+      return { available, reason };
     },
     setActiveTools(tools: string[]) { activeTools = tools; },
     guard(input: { path: string; offset?: number; limit?: number }, cwd: string) {
-      // An active tool set that omits code_nav means the model cannot navigate, so never block.
-      const allowed = activeTools.length === 0 || activeTools.includes("code_nav");
+      // Only an active tool set that offers code_nav may block a read. Anything else fails open.
+      const allowed = activeTools.includes("code_nav");
+      const path = isAbsolute(input.path) ? input.path : resolve(cwd, input.path);
+      if (failed.has(path)) return undefined;
       return guardDecision(input, { available, allowed, cwd, settings });
     },
     async outline(input: { mode: Mode; path: string; symbol?: string; detail?: Detail }, cwd: string, signal?: AbortSignal) {
-      if (!available) return { ok: false as const, text: `${installHint}\nDetected: ${reason}` };
+      const detectedNow = await this.start();
+      const path = isAbsolute(input.path) ? input.path : resolve(cwd, input.path);
+      // Every failure is capped like a success and marks the file, so the guard stops blocking it.
+      const fail = (text: string) => { failed.add(path); return { ok: false as const, text: cap(text).text }; };
+      if (!detectedNow.available) return fail(`${installHint}\nDetected: ${detectedNow.reason}`);
       if (input.mode === "symbol") {
-        if (!input.symbol?.trim()) return { ok: false as const, text: "mode symbol needs a symbol name or pattern." };
+        if (!input.symbol?.trim()) return { ok: false as const, text: "mode symbol needs a symbol name." };
         try { new RegExp(input.symbol); } catch (error) {
           return { ok: false as const, text: `Invalid symbol pattern: ${error instanceof Error ? error.message : String(error)}. Pass a valid regular expression.` };
         }
       }
-      const path = isAbsolute(input.path) ? input.path : resolve(cwd, input.path);
       if (signal?.aborted) return { ok: false as const, text: "code_nav was cancelled." };
       // One deadline covers the fallback run too, so a slow binary cannot double the wait.
       const deadline = Date.now() + TIMEOUT_MS;
-      const remaining = () => Math.max(250, deadline - Date.now());
+      const remaining = () => deadline - Date.now();
+      if (remaining() <= 0) return fail(`code_nav ran out of time before it could start on ${path}.`);
       const result = await options.run(settings.binary, outlineArgs(input.mode, path, input), remaining(), signal)
         .catch((error) => ({ code: 1, stdout: "", stderr: String(error) }));
+      if (signal?.aborted) return { ok: false as const, text: "code_nav was cancelled." };
       const nothingFound = /nothing found/i.test(`${result.stdout}${result.stderr}`);
       if (result.code !== 0 && !nothingFound) {
-        return { ok: false as const, text: `code_nav failed for ${path}: ${result.stderr.trim() || result.stdout.trim() || `exit ${result.code}`}` };
+        return fail(`code_nav failed for ${path}: ${result.stderr.trim() || result.stdout.trim() || `exit ${result.code}`}`);
       }
       if (nothingFound && input.mode !== "symbol") return { ok: true as const, text: `${path}: nothing found` };
       if (input.mode === "symbol" && input.symbol && nothingFound) {
-        if (signal?.aborted) return { ok: false as const, text: "code_nav was cancelled." };
+        if (remaining() <= 0) return fail(`code_nav ran out of time before the member fallback for ${path}.`);
         const fallback = await options.run(settings.binary, ["outline", "--items", "structure", "--view", "expanded", "--color", "never", path], remaining(), signal)
-          .catch(() => ({ code: 1, stdout: "", stderr: "" }));
-        const members = fallback.code === 0 ? memberMatches(fallback.stdout, input.symbol) : [];
+          .catch((error) => ({ code: 1, stdout: "", stderr: String(error) }));
+        if (signal?.aborted) return { ok: false as const, text: "code_nav was cancelled." };
+        const fallbackNothing = /nothing found/i.test(`${fallback.stdout}${fallback.stderr}`);
+        if (fallback.code !== 0 && !fallbackNothing) {
+          return fail(`code_nav failed for ${path}: ${fallback.stderr.trim() || fallback.stdout.trim() || `exit ${fallback.code}`}`);
+        }
+        const members = memberMatches(fallback.stdout, input.symbol);
         return members.length
           ? { ok: true as const, text: cap(`${members.join("\n")}\n(members matching ${input.symbol}; --match only covers top-level items)`).text }
           : { ok: true as const, text: `${path}: nothing found for ${input.symbol}` };
@@ -188,14 +201,6 @@ export function createCodeNav(options: { run: Run; env?: NodeJS.ProcessEnv }) {
 
 export default function (pi: ExtensionAPI) {
   const nav = createCodeNav({ run: defaultRun });
-
-  pi.on("session_start", async (_event, ctx) => {
-    const detected = await nav.start();
-    if (!detected.available) {
-      const message = `code_nav: ${detected.reason}. ${installHint}`;
-      if (ctx.hasUI) ctx.ui.notify(message, "warning"); else console.error(`[pi-rc] ${message}`);
-    }
-  });
 
   // Pi's active tool set is the authority: it can change after startup, so read it at interception.
   pi.on("before_agent_start", () => {
