@@ -144,18 +144,21 @@ code_nav mode=imports path=src/main.ts
 code_nav mode=exports path=src/main.ts detail=names
 ```
 
-Modes map to `ast-grep outline --items` (structure, imports, exports) and detail levels to `--view` (names, signatures, digest, expanded). A symbol pattern is passed as a single argument, never through a shell, and an invalid pattern is rejected with a clear message. `--match` only covers top-level items, so when it finds nothing the extension retries with expanded output and returns the members that match. Output is capped at 120 lines or 8 KB with a hint to narrow the request, and a run is killed after 5 seconds.
+Modes map to `ast-grep outline --items` (structure, imports, exports) and detail levels to `--view` (names, signatures, digest, expanded). A symbol pattern is passed as a single argument, never through a shell, and an invalid pattern is rejected with a clear message. `--match` only covers top-level items, so when it reports nothing the extension retries with expanded output and returns the members that match: a literal substring first, then a bounded regular expression over lines of at most 4000 characters. Output is capped at 120 lines or 8 KB with a hint to narrow the request, and one 5-second deadline covers both runs. A cancelled or failed run comes back as a tool error, not as empty output.
+
+**Windows.** `execFile` cannot run a `.cmd` or `.bat` shim, so on Windows the extension asks for `ast-grep.exe` and refuses a `.cmd`/`.bat` path with a message saying so. Point `PI_RC_AST_GREP` at a native executable. This is exercised with a mocked runner only; a real Windows install has not been tested here.
 
 **The binary is not installed for you.** Without it, `code_nav` explains how to install ast-grep and the read guard stays off; nothing else changes. Install it yourself (`npm install -g @ast-grep/cli`, `cargo install ast-grep`, or a package manager) and restart Pi.
 
-The read guard blocks a `read` call only when the file is a supported source type above the size threshold and neither `offset` nor `limit` was given. It then asks for `code_nav` first and a targeted range; passing `offset` and `limit` is the explicit way to read a large file in full. The guard is skipped when the model's tool allowlist excludes `code_nav`, and it never blocks for unsupported file types or unreadable paths.
+The read guard is **opt-in**: set `PI_RC_CODE_NAV_GUARD=1` to intercept `read` at all. With it on, a `read` call is blocked only when the file is a supported source type above the size threshold and neither `offset` nor `limit` was given. It then asks for `code_nav` first and a targeted range; passing `offset` and `limit` is the explicit way to read a large file in full. The guard reads Pi's active tool set at interception, so a `code_nav` the model cannot call never blocks a read, and a tool set that changes after startup is respected. It never blocks for unsupported file types or unreadable paths. The default type list is the set ast-grep's outline covers here (`.java`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts`, `.go`, `.py`, `.rs`); anything else is left alone. The extension cannot verify outline support per language at runtime, so it fails open rather than guessing.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `PI_RC_AST_GREP` | `ast-grep` | Binary or absolute path to use |
+| `PI_RC_AST_GREP` | `ast-grep`, `ast-grep.exe` on Windows | Binary or absolute path to use |
 | `PI_RC_CODE_NAV_MAX_BYTES` | `24576` | Whole-file read threshold |
 | `PI_RC_CODE_NAV_TYPES` | common source types | Comma-separated extensions the guard covers |
-| `PI_RC_CODE_NAV` | on | `0`, `false` or `off` disables the guard; the tool keeps working |
+| `PI_RC_CODE_NAV_GUARD` | off | `1`, `true`, `yes` or `on` turns the read guard on |
+| `PI_RC_CODE_NAV` | unset | `0`, `false` or `off` disables the guard even when `PI_RC_CODE_NAV_GUARD` is set; the tool keeps working |
 
 ## Keeping our rules through upstream updates
 
