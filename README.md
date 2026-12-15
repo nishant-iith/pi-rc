@@ -23,7 +23,7 @@ npm install --ignore-scripts --omit=peer
 pi install .
 ```
 
-Run `/reload` in an existing Pi session after installation. On the first online session, setup installs the selected upstream skills as separate permanent Pi packages. Later session starts check those sources for updates; use `PI_OFFLINE=1` to use installed copies without update requests. See [skill sources and update behavior](SOURCES.md).
+Run `/reload` in an existing Pi session after installation. On the first online session, setup installs the selected upstream skills as separate permanent Pi packages at reviewed, pinned revisions. Later session starts resolve the installed copies without update requests; upgrading is explicit with `/pi-rc update` or `PI_RC_UPDATE=1`, and `PI_OFFLINE=1` keeps startup offline. See [skill sources and update behavior](SOURCES.md).
 
 ## Footer
 
@@ -143,7 +143,7 @@ pi-rc/skills/ama/     our AMA skill, including requested deeper grilling
 
 The four default entry points are `/skill:ponytail`, `/skill:ponytail-review`, `/skill:playwright-cli`, and `/skill:ama`. There is no separate Coding or Grill me skill. New package entries select only those upstream skills and disable upstream extensions and unrelated workflows; pre-existing filters remain yours.
 
-At each session start, the setup uses Pi's native package manager to update only the selected sources. They are permanent packages shown by `pi list`, not pi-rc dependencies or temporary caches. Existing pins are respected. Failures warn and use installed files when available; `PI_OFFLINE=1` skips our network operations. First-time installation can take longer. A temporary native widget shows the current package operation and clears afterward. Startup failures are combined into one warning with per-source causes, unavailable skills/references, whether installed copies remain usable, and one recovery action. Intentionally disabled skills are not reported as missing.
+Default sources are pinned: each Git package to a reviewed release commit, the npm package to an exact version. A normal session start installs a missing source and otherwise resolves the installed copies, with no update requests. `/pi-rc update` (or `PI_RC_UPDATE=1`) is the deliberate upgrade path: it touches only those three sources and reports each one as `old -> new`, or as unchanged at its pin. Raising a default means changing the pin in `extensions/skills.ts` after reviewing the upstream diff; a pin you set yourself is never rewritten, and sources that earlier releases registered unpinned are moved to the reviewed pins once, keeping their filters. These are permanent packages shown by `pi list`, not pi-rc dependencies or temporary caches. Failures warn and use installed files when available; `PI_OFFLINE=1` skips our network operations. First-time installation can take longer. A temporary native widget shows the current package operation and clears afterward. Startup failures are combined into one warning with per-source causes, unavailable skills/references, whether installed copies remain usable, and one recovery action. Intentionally disabled skills are not reported as missing.
 
 A small reference index tells the model to read our matching rule file before following an upstream skill, including explicit invocations. Rule bodies are loaded task-wise, not injected globally. This is instruction-based composition, not a hard enforcement layer. See [full update and standalone-use details](SOURCES.md).
 
@@ -159,7 +159,14 @@ Remove pi-rc with `pi remove <the-source-you-installed>`, then `/reload`. Indepe
 
 ## Tests
 
-Tested with Pi 1.9.1. For development, install the peer dependencies with `npm install --ignore-scripts`, then run `npm test` (Node.js 22.19+).
+Supported and tested: Pi 1.9.1 on Node.js 22.19 or newer, on Windows, macOS and Linux. For development, install the peer dependencies with `npm install --ignore-scripts`, then run `npm test`. To reproduce the supported combination exactly, install that Pi version explicitly:
+
+```sh
+npm install --ignore-scripts --no-save @earendil-works/pi-coding-agent@1.9.1 @earendil-works/pi-tui@1.9.1 typebox@1.3.27
+npm test
+```
+
+CI runs `npm test` on all three platforms against that pinned Pi version, and `node scripts/check-package.mjs` verifies that the packed package still contains every extension and skill the manifest declares. A separate exploratory job runs the same tests against the latest Pi release: a failure there is visible but does not block a change, and either the fix or the supported version is updated afterwards. Ordinary CI downloads no browsers and no upstream skills, and the unit jobs use read-only permissions without credentials.
 
 Unit tests use local source fixtures and do not download skills or browsers. To check the real independent CLI, set `PI_RC_BROWSER_CLI` to its absolute `playwright-cli.js` path. Also set `PI_RC_BROWSER_SMOKE=1` for the live browser test, with Chrome installed. It uses a temporary local HTML fixture and its own browser session; it does not download a browser.
 
