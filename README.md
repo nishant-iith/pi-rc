@@ -135,18 +135,18 @@ The upstream skill, references, and executable stay together in the independent 
 
 ## Build output
 
-Long build and test output is condensed before it reaches the model, and the untouched original is kept in a log.
+Recognised build and test output is condensed before it reaches the model, and the original stays reachable.
 
-- Applies only to recognised commands: Maven (`mvn`, `mvnw`), Vitest, Jest, and npm/pnpm/yarn/bun. Unrecognised output is returned exactly as it came in.
+- Applies only to commands that are unambiguously a build or test run: Maven (`mvn`, `mvnw`), Vitest and Jest. A package manager's own output is not filtered, because `npm`, `pnpm` and `yarn` can run anything and cannot be classified safely.
 - Runs only when the output is at least 800 bytes or 15 lines.
-- Maven success keeps `BUILD SUCCESS`/`BUILD FAILURE`, the `Tests run:` counts, total time and a warning count. Maven failure drops download and startup noise and collapses only stack frames from known third-party roots into `[N library frames omitted]`; every other frame, error line and `Caused by:` chain survives.
-- Vitest and Jest keep their real summaries, failing tests, assertion details and non-library frames. A non-zero exit is never summarised into a pass.
-- Package-manager progress noise is dropped; the script's own output survives.
-- If filtering would leave fewer than three lines, the last 40 lines are kept instead.
-- The full original output goes to `pi-build-<callId>.log` in the system temp directory with owner-only permissions, and its path is appended to the condensed result. Nothing deletes those files for you; clear them with your temp directory.
-- `RAW=1` or `DEBUG=1` bypasses filtering.
+- The rule is subtractive. Only confidently recognised noise is removed: dependency download and progress lines, and blank lines. Everything else survives, including plugin context, warnings, error lines, `Caused by:` chains, multiline assertion diffs and code frames. Nothing is rebuilt from an allowlist.
+- Stack frames are the one structured edit: runs of frames from JDK, Kotlin, Scala, Groovy or test-framework roots, and `node_modules` frames, collapse into `[N library frames omitted]`. A frame from any other package, including a framework the project may not own, is preserved.
+- Maven success runs also append the count of warnings that appeared in the original output.
+- If filtering would leave fewer than three lines, the last 40 lines of the original are kept instead.
+- The original: Pi's own bash tool already saves the complete output when it truncates, and that path is reported rather than writing a second copy. When Pi did not truncate, the received output is written to a private per-process directory under the system temp directory, file mode `0600`, created exclusively so a repeated call id cannot overwrite an earlier log. When Pi truncated and could not save the original, the result says so instead of pretending the text is complete. Nothing deletes these files; clear them with your temp directory.
+- `PI_RC_BUILD_RAW=1` disables filtering for the session. It must be set in Pi's own environment before Pi starts, not on the command being filtered; `RAW=1` and `DEBUG=1` are also honoured for the same reason.
 
-Exit status, cancellation and truncation metadata are untouched: only the text content is replaced, and only when the log was written successfully.
+Exit status, cancellation and truncation metadata are untouched: only the text content is replaced, and only when the original is recoverable.
 
 ## Keeping our rules through upstream updates
 
