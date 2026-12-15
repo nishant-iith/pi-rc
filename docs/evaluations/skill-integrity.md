@@ -10,7 +10,7 @@ Pinned refs stop a skill from changing under us, and a scanner looks at what the
 
 - **Configured refs.** `extensions/skills.ts` names a commit for each Git source (Ponytail v5.4.0 `4b36f09c…`, Matt Pocock skills v1.3.2 `d1478fcb…`) and an exact version for the npm source (`@playwright/cli@0.1.26`). These are the values pi-rc asks for.
 - **What that does not prove.** #14 is still open and its migration does not yet guarantee that the installed checkout matches the configured ref. Treat a configured pin as intent, not as an enforced state, until that lands and is verified.
-- **npm.** The registry publishes `dist.integrity` (sha512) for `@playwright/cli@0.1.26` and a SLSA provenance attestation. Two separate facts follow: the registry checks the tarball's integrity on install, and an attestation is *published*. Neither means pi-rc verified anything. Verification would be a separate step (`npm audit signatures`, or `npm verify-attestations` against an expected identity), and pi-rc does not run one.
+- **npm.** The registry publishes `dist.integrity` (sha512) for `@playwright/cli@0.1.26` and a SLSA provenance attestation. Two separate facts follow: the registry checks the tarball's integrity on install, and an attestation is *published*. Neither means pi-rc verified anything. Verification would be a separate step, and the command the npm provenance documentation names is `npm audit signatures`. pi-rc does not run it, and no other verification command is documented here because none was executed.
 - **Content scanning.** SkillSpector (#5) inspects what a skill contains. It detects risky patterns; it cannot establish that a skill is safe, and it says nothing about who published it.
 
 ## What signing would add, and why it is not in scope now
