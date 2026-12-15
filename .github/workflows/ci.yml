@@ -26,7 +26,33 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      # No committed lockfile: install the documented Pi version explicitly so the
+      # supported combination is reproducible instead of drifting to the latest release.
+      - name: Versions
+        run: node -v && npm -v
+      - name: Install dependencies
+        timeout-minutes: 8
+        run: npm install --ignore-scripts --no-audit --no-fund --no-save @earendil-works/pi-coding-agent@${{ env.PI_SUPPORTED }} @earendil-works/pi-tui@${{ env.PI_SUPPORTED }} typebox@1.3.27
+      # Same files as `npm test`; the explicit timeout turns a hung test into a named failure instead of a
+      # cancelled job, which is how the first macOS run ended.
+      - name: Unit tests
+        timeout-minutes: 10
+        run: node --test --test-timeout=120000 "tests/*.test.ts"
+
+  # macOS is its own job, not a matrix entry: the macOS runner is often queued for longer than the
+  # 15-minute job allowance, and a job timeout that expires before the job starts reports the run as
+  # cancelled rather than as a test result. A long job allowance lets the queue wait pass without
+  # turning the check red, and the step timeout still fails a real hang by name.
+  test-macos:
+    name: test (macos-latest, Pi 1.9.1)
+    runs-on: macos-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
