@@ -152,6 +152,71 @@ test("the tool explains a missing binary, validates patterns and outlines real o
   assert.match(missingSymbol.text, /needs a symbol name/);
 });
 
+test("source, paths and warnings containing nothing found preserve real outlines", async () => {
+  const outputs = [
+    { path: "sample.ts", stdout: '/tmp/sample.ts\n1: export function message() { return "nothing found"; }' },
+    { path: "nothing found.ts", stdout: '/tmp/nothing found.ts\n1: export function message() {}' },
+    { path: "sample.ts", stdout: digest, stderr: "warning: custom rules path /tmp/nothing found.yml" },
+  ];
+  for (const { path, stdout, stderr } of outputs) {
+    for (const mode of ["outline", "symbol", "imports", "exports"] as const) {
+      const calls: string[][] = [];
+      const nav = createCodeNav({
+        run: runner([
+          { stdout: "ast-grep 0.45.3" }, { stdout: "Usage" },
+          { stdout, stderr },
+        ], calls),
+        env: {},
+      });
+      const result = await nav.outline({ mode, path, symbol: "message" }, "/tmp");
+      assert.equal(result.ok, true);
+      assert.equal(result.text, stdout, `${mode} must preserve the outline`);
+      assert.equal(calls.length, 3, "real symbol results never trigger a member fallback");
+    }
+  }
+});
+
+test("complete no-match diagnostics still return empty outlines and trigger member fallback", async () => {
+  // ast-grep's text emitter prints this diagnostic alone or after a file path, with exit code zero.
+  for (const stdout of ["nothing found\n", "/tmp/sample.ts\r\nnothing found\r\n"]) {
+    const nav = createCodeNav({
+      run: runner([{ stdout: "ast-grep 0.45.3" }, { stdout: "Usage" }, { stdout }, { stdout }, { stdout: digest }]),
+      env: {},
+    });
+    const outlined = await nav.outline({ mode: "outline", path: "sample.ts" }, "/tmp");
+    assert.deepEqual(outlined, { ok: true, text: `${resolve("/tmp", "sample.ts")}: nothing found` });
+    const member = await nav.outline({ mode: "symbol", path: "sample.ts", symbol: "bump" }, "/tmp");
+    assert.equal(member.ok, true);
+    assert.match(member.text, /method: bump, label/);
+  }
+});
+
+test("nonzero exits mentioning nothing found stay errors and release the read guard", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-rc-nav-no-match-"));
+  try {
+    const path = join(directory, "nothing found.ts");
+    await writeFile(path, "x".repeat(30 * 1024));
+    for (const mode of ["outline", "symbol"] as const) {
+      for (const stdout of ["", "nothing found\n"]) {
+        const stderr = `error: cannot read ${path}: permission denied`;
+        const calls: string[][] = [];
+        const nav = createCodeNav({
+          run: runner([{ stdout: "ast-grep 0.45.3" }, { stdout: "Usage" }, { code: 1, stdout, stderr }], calls),
+          env: { PI_RC_CODE_NAV_GUARD: "1" },
+        });
+        await nav.start();
+        nav.setActiveTools(["read", "code_nav"]);
+        assert.match(String(nav.guard({ path }, directory)), /Blocked:/);
+        const result = await nav.outline({ mode, path, symbol: "message" }, directory);
+        assert.equal(result.ok, false);
+        assert.ok(result.text.includes(stderr), "the original failure is preserved");
+        assert.equal(calls.length, 3, "a failed run never starts a member fallback");
+        assert.equal(nav.guard({ path }, directory), undefined);
+      }
+    }
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
 test("a member name falls back to scanning members and a failed run reports its cause", async () => {
   const calls: string[][] = [];
   const nav = createCodeNav({
@@ -218,18 +283,24 @@ test("a failed navigation fails open for that file and reports the failure", asy
 });
 
 test("a failed member fallback is a failure, not a false no-match", async () => {
-  const nav = createCodeNav({
-    run: runner([
-      { stdout: "ast-grep 0.45.3" }, { stdout: "Usage" },
-      { code: 0, stdout: "nothing found for handle" },
-      { code: 1, stderr: "error: regex parse error" },
-    ]),
-    env: {},
-  });
-  const result = await nav.outline({ mode: "symbol", path: "sample.ts", symbol: "handle" }, "/tmp");
-  assert.equal(result.ok, false);
-  assert.match(result.text, /code_nav failed/);
-  assert.ok(!/nothing found for handle/.test(result.text), "a failed fallback is never reported as no match");
+  for (const failure of [
+    { code: 1, stderr: "error: regex parse error" },
+    { code: 1, stderr: "error: cannot read /tmp/nothing found.ts" },
+    { code: 1, stdout: "nothing found\n", stderr: "error: cannot read file" },
+  ]) {
+    const nav = createCodeNav({
+      run: runner([
+        { stdout: "ast-grep 0.45.3" }, { stdout: "Usage" },
+        { code: 0, stdout: "/tmp/sample.ts\nnothing found\n" },
+        failure,
+      ]),
+      env: {},
+    });
+    const result = await nav.outline({ mode: "symbol", path: "sample.ts", symbol: "handle" }, "/tmp");
+    assert.equal(result.ok, false);
+    assert.ok(result.text.includes(failure.stderr), "the original fallback failure is preserved");
+    assert.ok(!/nothing found for handle/.test(result.text), "a failed fallback is never reported as no match");
+  }
 });
 
 test("an empty active tool set never blocks a read", async () => {
