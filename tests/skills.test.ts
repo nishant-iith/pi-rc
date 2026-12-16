@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mock, test } from "node:test";
 import { DefaultPackageManager, loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
-import extension, { hasSource, registerPackage, skillPackages } from "../extensions/skills.ts";
+import extension, { hasSource, registerPackage, skillPackages, sourcePin } from "../extensions/skills.ts";
 
 const root = new URL("../", import.meta.url);
 const text = (path: string) => readFileSync(new URL(path, root), "utf8");
@@ -53,9 +53,14 @@ async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "pi-rc-external-"));
   const previousDir = process.env.PI_CODING_AGENT_DIR;
   const previousOffline = process.env.PI_OFFLINE;
+  const previousUpdate = process.env.PI_RC_UPDATE;
   process.env.PI_CODING_AGENT_DIR = directory;
   delete process.env.PI_OFFLINE;
+  delete process.env.PI_RC_UPDATE;
   const warnings: string[] = [];
+  const notes: string[] = [];
+  const commands = new Map<string, Function>();
+  let reloads = 0;
   const installs: string[] = [];
   const updates: string[] = [];
   const widgets: { key: string; lines: string[] | undefined }[] = [];
@@ -92,14 +97,21 @@ async function fixture() {
     assert.ok(widgets.at(-1)?.lines?.[0].includes(source!), "Show which source is being checked before waiting");
     updates.push(source!);
   });
-  const ctx = { cwd: directory, hasUI: true, isProjectTrusted: () => false, ui: {
-    notify: (message: string) => warnings.push(message),
-    setWidget: (key: string, lines: string[] | undefined) => widgets.push({ key, lines }),
-  } };
+  const ctx = {
+    cwd: directory, hasUI: true, isProjectTrusted: () => false,
+    waitForIdle: async () => {}, reload: async () => { reloads++; },
+    ui: {
+      notify: (message: string, level?: string) => (level === "warning" ? warnings : notes).push(message),
+      setWidget: (key: string, lines: string[] | undefined) => widgets.push({ key, lines }),
+    },
+  };
   const start = async (hasUI = true) => {
     ctx.hasUI = hasUI;
     const handlers = new Map<string, Function>();
-    extension({ on: (event: string, handler: Function) => handlers.set(event, handler) } as any);
+    extension({
+      on: (event: string, handler: Function) => handlers.set(event, handler),
+      registerCommand: (name: string, command: { handler: Function }) => commands.set(name, command.handler),
+    } as any);
     const result = await handlers.get("resources_discover")!({ reason: "startup" }, ctx);
     const event = { systemPromptOptions: { sections: { existing: "preserve" } as Record<string, string>, selectedTools: ["read"] } };
     handlers.get("before_agent_start")!(event, ctx);
@@ -111,9 +123,11 @@ async function fixture() {
     install.mock.restore(); update.mock.restore();
     if (previousDir === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previousDir;
     if (previousOffline === undefined) delete process.env.PI_OFFLINE; else process.env.PI_OFFLINE = previousOffline;
+    if (previousUpdate === undefined) delete process.env.PI_RC_UPDATE; else process.env.PI_RC_UPDATE = previousUpdate;
     await rm(directory, { recursive: true, force: true });
   };
-  return { directory, paths, originals, installs, updates, warnings, widgets, install, update, start, close };
+  return { directory, paths, originals, installs, updates, warnings, notes, widgets, commands, ctx,
+    get reloads() { return reloads; }, install, update, start, close };
 }
 
 test("startup installs three independent permanent sources and discovers exactly the four default skills", async () => {
@@ -143,24 +157,127 @@ test("startup installs three independent permanent sources and discovers exactly
   } finally { await f.close(); }
 });
 
-test("later startups update only selected packages and preserve pins, filters, local rules and tools", async () => {
+test("later startups resolve installed copies without update calls and preserve pins, filters and local rules", async () => {
   const f = await fixture();
   try {
     await f.start();
     const path = join(f.directory, "settings.json");
     const saved = JSON.parse(await readFile(path, "utf8"));
-    saved.packages[0] = { ...saved.packages[0], source: saved.packages[0].source + "@v5.3.3", skills: [] };
-    saved.packages[1].source += "@0.1.26";
+    saved.packages[0] = { ...saved.packages[0], source: "git:github.com/DietrichGebert/ponytail@v5.3.3", skills: [] };
     await writeFile(path, JSON.stringify(saved));
     const before = await readFile(path, "utf8");
     const rules = text("rules/ponytail.md");
     const result = await f.start();
-    assert.deepEqual(f.updates, skillPackages.map((entry) => entry.source));
+    assert.deepEqual(f.updates, [], "a normal startup never checks upstream for changes");
     assert.equal(f.installs.length, 3);
     assert.equal(await readFile(path, "utf8"), before);
     assert.equal(result.skillPaths.length, 1, "respect the existing disabled Ponytail skills");
     assert.equal(text("rules/ponytail.md"), rules);
     assert.deepEqual(f.warnings, []);
+    assert.deepEqual(f.notes, []);
+  } finally { await f.close(); }
+});
+
+test("default sources are pinned to a reviewed ref or exact version", () => {
+  for (const entry of skillPackages) assert.ok(sourcePin(entry.source), `${entry.source} must be pinned`);
+  assert.equal(sourcePin("npm:@playwright/cli"), undefined);
+  assert.equal(sourcePin("git:github.com/DietrichGebert/ponytail"), undefined);
+  assert.equal(sourcePin("npm:@playwright/cli@0.1.26"), "0.1.26");
+  assert.equal(sourcePin("git:github.com/DietrichGebert/ponytail@4b36f09"), "4b36f09");
+});
+
+test("PI_RC_UPDATE=1 runs the opt-in update pass over our own sources only", async () => {
+  const f = await fixture();
+  try {
+    await f.start();
+    process.env.PI_RC_UPDATE = "1";
+    await f.start();
+    assert.deepEqual(f.updates, skillPackages.map((entry) => entry.source));
+    assert.equal(f.installs.length, 3, "an update never reinstalls");
+    assert.deepEqual(f.warnings, []);
+    assert.equal(f.widgets.at(-1)?.lines, undefined);
+  } finally { await f.close(); }
+});
+
+test("an existing unpinned configuration is left exactly as it is", async () => {
+  const f = await fixture();
+  try {
+    await f.start();
+    const path = join(f.directory, "settings.json");
+    const before = JSON.stringify({ theme: "light", packages: [
+      { source: "git:github.com/DietrichGebert/ponytail", skills: [] },
+      { source: "npm:@playwright/cli" },
+      { source: "git:github.com/mattpocock/skills@v1.2.3" },
+      "npm:unrelated@1.0.0",
+    ] });
+    await writeFile(path, before);
+    f.installs.length = 0;
+    f.updates.length = 0;
+    await f.start();
+    assert.equal(await readFile(path, "utf8"), before, "pi-rc never rewrites an existing configuration");
+    assert.deepEqual(f.installs, [], "nothing is installed over an existing entry");
+    assert.deepEqual(f.updates, [], "and nothing is moved silently");
+    assert.deepEqual(f.notes, []);
+    assert.deepEqual(f.warnings, []);
+  } finally { await f.close(); }
+});
+
+test("a source that only looks like a default is left alone", async () => {
+  const f = await fixture();
+  try {
+    await f.start();
+    const path = join(f.directory, "settings.json");
+    const variant = { source: "git:https://github.com/DietrichGebert/ponytail", skills: [] };
+    const saved = JSON.parse(await readFile(path, "utf8"));
+    saved.packages = [variant, ...saved.packages.slice(1)];
+    await writeFile(path, JSON.stringify(saved));
+    const before = await readFile(path, "utf8");
+    await f.start();
+    assert.equal(await readFile(path, "utf8"), before, "only the exact legacy sources are migrated");
+    assert.deepEqual(f.notes, []);
+    assert.deepEqual(f.updates, []);
+  } finally { await f.close(); }
+});
+
+test("a failed update is reported and the configured entry is left alone", async () => {
+  const f = await fixture();
+  try {
+    await f.start();
+    const path = join(f.directory, "settings.json");
+    const before = await readFile(path, "utf8");
+    f.update.mock.mockImplementation(async () => { throw new Error("Cannot move checkout"); });
+    await f.commands.get("pi-rc")!("update", f.ctx);
+    assert.equal(await readFile(path, "utf8"), before, "a failed update changes no configuration");
+    const reported = f.warnings.at(-1)!;
+    assert.match(reported, /update failed for git:github\.com\/DietrichGebert\/ponytail/);
+    assert.match(reported, /an earlier target may already have moved, so check the installed copy/);
+    assert.match(reported, /Cannot move checkout/);
+  } finally { await f.close(); }
+});
+
+test("/pi-rc update reports changed and unchanged pins and refuses to run offline", async () => {
+  const f = await fixture();
+  try {
+    await f.start();
+    const handler = f.commands.get("pi-rc");
+    assert.ok(handler);
+    f.update.mock.mockImplementation(async function (this: any, source?: string) {
+      f.updates.push(source!);
+      if (source?.startsWith("npm:")) (this as any).emitProgress({ type: "result", action: "update", source, message: "npm:@playwright/cli 0.1.26 -> 0.2.0" });
+    });
+    await handler!("update", f.ctx);
+    assert.equal(f.updates.length, 3);
+    assert.match(f.notes.at(-1)!, /npm:@playwright\/cli 0\.1\.26 -> 0\.2\.0/);
+    assert.match(f.notes.at(-1)!, /no update reported: git:github\.com\/DietrichGebert\/ponytail@4b36f09[^ ]* \[user\]/);
+    assert.match(f.notes.at(-1)!, /the installed copy was not verified/);
+    assert.equal(f.reloads, 1, "reload once after a successful update");
+    process.env.PI_OFFLINE = "1";
+    f.updates.length = 0;
+    await handler!("update", f.ctx);
+    assert.deepEqual(f.updates, []);
+    assert.match(f.warnings.at(-1)!, /Offline/);
+    await handler!("", f.ctx);
+    assert.match(f.notes.at(-1)!, /\/pi-rc update/);
   } finally { await f.close(); }
 });
 
@@ -191,6 +308,7 @@ test("failed updates warn, retain installed source files, and release the startu
   try {
     await f.start();
     f.update.mock.mockImplementation(async () => { throw new Error("Network unavailable"); });
+    process.env.PI_RC_UPDATE = "1";
     assert.equal((await f.start()).skillPaths.length, 3);
     assert.equal(f.warnings.length, 1);
     for (const entry of skillPackages) assert.ok(f.warnings[0].includes(entry.source));
@@ -243,6 +361,7 @@ test("missing CLI and update errors share one warning without unsafe fallback co
     await f.start();
     await rm(join(f.paths[1], "playwright-cli.js"));
     f.update.mock.mockImplementation(async () => { throw new Error("Network unavailable"); });
+    process.env.PI_RC_UPDATE = "1";
     assert.equal((await f.start()).skillPaths.length, 3);
     assert.equal(f.warnings.length, 1);
     assert.match(f.warnings[0], /playwright-cli executable/);
@@ -294,3 +413,35 @@ test("AMA includes requested grilling; our focused safety and testing additions 
   assert.match(text("rules/ponytail-review.md"), /missing or partial requirements and unrequested additions/);
   assert.match(text("rules/playwright-cli.md"), /Browser binaries are not downloaded/);
 });
+
+test("a skipped update pass reports nothing as checked", async () => {
+  const f = await fixture();
+  try {
+    await f.start();
+    f.update.mock.mockImplementation(async () => { throw new Error("Lock file is already being held"); });
+    await f.commands.get("pi-rc")!("update", f.ctx);
+    const reported = f.warnings.at(-1)!;
+    assert.match(reported, /update failed for /, "the failure is reported per source");
+    assert.match(reported, /check the installed copy/);
+  } finally { await f.close(); }
+});
+
+test("a partial failure does not claim every installed copy was left in place", async () => {
+  const f = await fixture();
+  try {
+    await f.start();
+    let call = 0;
+    f.update.mock.mockImplementation(async function (this: any, source?: string) {
+      call += 1;
+      f.updates.push(source!);
+      if (call === 2) throw new Error("Cannot move checkout");
+      (this as any).emitProgress({ type: "result", action: "update", source, message: `${source} old -> new` });
+    });
+    await f.commands.get("pi-rc")!("update", f.ctx);
+    const reported = f.warnings.at(-1)!;
+    assert.match(reported, /old -> new/, "the target that did move is reported as changed");
+    assert.match(reported, /update failed for .*an earlier target may already have moved/);
+    assert.ok(!/installed copy left in place/.test(reported), "no blanket promise about installed copies");
+  } finally { await f.close(); }
+});
+
