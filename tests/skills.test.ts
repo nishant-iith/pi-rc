@@ -17,6 +17,7 @@ test("pi-rc bundles only our AMA and local rules, not upstream skill copies or a
   for (const path of manifest.pi.extensions) assert.ok(existsSync(new URL(path, root)), `${path} must exist`);
   assert.ok(manifest.pi.extensions.includes("./extensions/skills.ts"));
   assert.ok(manifest.pi.extensions.includes("./extensions/build_output.ts"));
+  assert.ok(manifest.pi.extensions.includes("./extensions/code_nav.ts"));
   assert.ok(manifest.files.includes("rules/"));
   assert.ok(!manifest.files.includes("upstream/"));
   assert.ok(!existsSync(new URL("upstream/", root)));

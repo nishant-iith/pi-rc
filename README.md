@@ -133,6 +133,33 @@ Works on Windows, macOS, and supported Linux environments. **Browser binaries ar
 
 The upstream skill, references, and executable stay together in the independent package—not in pi-rc. Pi-specific invocation and browser safety rules live only in our local rule file. See [sources](SOURCES.md) and the [retained Apache-2.0 notice](licenses/playwright-cli-Apache-2.0.txt).
 
+## Code navigation
+
+`code_nav` outlines a source file with the optional external [ast-grep](https://ast-grep.github.io/) binary, so a large file can be read by line range instead of in full.
+
+```text
+code_nav mode=outline path=src/main.ts
+code_nav mode=symbol path=src/main.ts symbol=handleRequest detail=signatures
+code_nav mode=imports path=src/main.ts
+code_nav mode=exports path=src/main.ts detail=names
+```
+
+Modes map to `ast-grep outline --items` (structure, imports, exports) and detail levels to `--view` (names, signatures, digest, expanded). A symbol pattern is passed as a single argument, never through a shell, and an invalid pattern is rejected with a clear message. `--match` only covers top-level items, so when it reports nothing the extension retries with expanded output and keeps the member lines containing the name. That match is literal: no regular expression ever runs over file content, so a pathological pattern cannot stall the event loop. Output is capped at 120 lines or 8 KB with a hint to narrow the request; the hint is counted inside that budget, every failure path is capped the same way, and one 5-second deadline covers detection, the first run and the fallback. A probe that is killed by its own timeout is transient, not a verdict: a binary that answered slowly once is not recorded as missing or out of date, and the next navigation probes again. A capped result is still a successful result (a partial outline is useful); only a cancelled, timed-out or failed run comes back as a tool error. A second process never starts once that budget is spent, and a cancelled, timed-out or failed run comes back as a tool error, not as empty output or a false "nothing found".
+
+**Windows.** `execFile` cannot run a `.cmd` or `.bat` shim, so on Windows the extension asks for `ast-grep.exe` and refuses a `.cmd`/`.bat` path with a message saying so. Point `PI_RC_AST_GREP` at a native executable. **Outstanding:** this is exercised with a mocked runner on a real Windows runner, never against an installed ast-grep. A real Windows smoke test has not been run, so the integration is experimental until one is.
+
+**The binary is not installed for you.** Detection is lazy: nothing runs at startup, and the first navigation reports what is missing and how to install it. Detection shares that call's 5-second budget and its cancellation signal, so a cancelled or timed-out navigation does not wait on it. Without the binary the read guard stays off and nothing else changes. Install it yourself (`npm install -g @ast-grep/cli`, `cargo install ast-grep`, or a package manager) and restart Pi.
+
+The read guard is **opt-in**: set `PI_RC_CODE_NAV_GUARD=1` to intercept `read` at all. It also activates only once a navigation has detected the binary, so it never intercepts the first large read in a session; that is deliberate, since the guard exists to point at a tool that is known to work. With it on, a `read` call is blocked only when the file is a supported source type above the size threshold and neither `offset` nor `limit` was given. It then asks for `code_nav` first and a targeted range; passing `offset` and `limit` is the explicit way to read a large file in full. The guard reads Pi's active tool set at interception and only blocks when that set actually offers `code_nav`, so a model that cannot navigate is never blocked, and a tool set that changes after startup is respected. It never blocks for unsupported file types or unreadable paths, and it stops blocking a file as soon as navigation fails on it, so a failed outline can never leave a read stuck. The default type list is the set ast-grep's outline covers here (`.java`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts`, `.go`, `.py`, `.rs`); anything else is left alone. The extension cannot verify outline support per language at runtime, so it fails open rather than guessing.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `PI_RC_AST_GREP` | `ast-grep`, `ast-grep.exe` on Windows | Binary or absolute path to use |
+| `PI_RC_CODE_NAV_MAX_BYTES` | `24576` | Whole-file read threshold |
+| `PI_RC_CODE_NAV_TYPES` | common source types | Comma-separated extensions the guard covers |
+| `PI_RC_CODE_NAV_GUARD` | off | `1`, `true`, `yes` or `on` turns the read guard on |
+| `PI_RC_CODE_NAV` | unset | `0`, `false` or `off` disables the guard even when `PI_RC_CODE_NAV_GUARD` is set; the tool keeps working |
+
 ## Build output
 
 Recognised build and test output is condensed before it reaches the model, and the original stays reachable.
@@ -169,7 +196,7 @@ Upstream updates do not replace our rules. A pi-rc package update still can; kee
 
 Contributions should preserve Pi's native behavior and demonstrate practical benefit with minimal complexity. See [CONTRIBUTING.md](CONTRIBUTING.md) for research, scope, testing and review guidelines.
 
-The footer, native-question, and small skill-setup extensions are installed, plus AMA, our local rules, and the existing settings-locking dependency. The setup independently installs the three selected upstream packages, giving four default skills (Ponytail, Ponytail Review, Playwright CLI, AMA). The only added tool is `pi_rc_question`; built-in tools and tool settings are left unchanged. No global instruction replacement, model pinning, themes, MCP server, or credentials. Other custom-footer extensions compete for the same footer slot; enable only one.
+The footer, native-question, and small skill-setup extensions are installed, plus AMA, our local rules, and the existing settings-locking dependency. The setup independently installs the three selected upstream packages, giving four default skills (Ponytail, Ponytail Review, Playwright CLI, AMA). Two tools are added: `pi_rc_question` and the optional `code_nav`, which needs the external ast-grep binary. Built-in tools and tool settings are left unchanged. No global instruction replacement, model pinning, themes, MCP server, or credentials. Other custom-footer extensions compete for the same footer slot; enable only one.
 
 Remove pi-rc with `pi remove <the-source-you-installed>`, then `/reload`. Independent upstream packages remain; use `pi config` to select their original resources or `pi remove <source>` to uninstall them separately. Explicitly selected native compaction settings also remain; restore the backup or edit `compaction.modelOverrides` to undo them.
 
