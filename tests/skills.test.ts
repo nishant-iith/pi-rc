@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mock, test } from "node:test";
+import lockfile from "proper-lockfile";
 import { DefaultPackageManager, loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
 import extension, { hasSource, registerPackage, skillPackages, sourcePin } from "../extensions/skills.ts";
 
@@ -414,7 +415,7 @@ test("AMA includes requested grilling; our focused safety and testing additions 
   assert.match(text("rules/playwright-cli.md"), /Browser binaries are not downloaded/);
 });
 
-test("a skipped update pass reports nothing as checked", async () => {
+test("a per-source update failure is reported without claiming the source was checked", async () => {
   const f = await fixture();
   try {
     await f.start();
@@ -423,6 +424,26 @@ test("a skipped update pass reports nothing as checked", async () => {
     const reported = f.warnings.at(-1)!;
     assert.match(reported, /update failed for /, "the failure is reported per source");
     assert.match(reported, /check the installed copy/);
+  } finally { await f.close(); }
+});
+
+test("an update pass that could not start reports every source as not checked", async () => {
+  const f = await fixture();
+  try {
+    // Configure the sources first, so the report has entries that could have been checked.
+    await f.start();
+    const lockPath = join(f.directory, "pi-rc-skills");
+    mkdirSync(lockPath, { recursive: true });
+    const held = await lockfile.lock(lockPath);
+    try {
+      await f.commands.get("pi-rc")!("update", f.ctx);
+    } finally { await held(); }
+    const reported = f.warnings.at(-1)!;
+    assert.match(reported, /Update skipped: /, "the pass says why it did not run");
+    assert.match(reported, /not checked, the update pass did not run: /, "every source says it was not checked");
+    assert.ok(!/no update reported/.test(reported), "nothing claims a source was examined");
+    assert.ok(!/unchanged/.test(reported));
+    assert.deepEqual(f.updates, [], "no source was updated");
   } finally { await f.close(); }
 });
 
