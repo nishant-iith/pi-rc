@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
+
+// Filtering is opt-in, so the suite enables it once; the default-off test passes an explicit empty env.
+process.env.PI_RC_BUILD_FILTER = "1";
 import extension, {
   createBuildFilter, detectToolchain, filterOutput, logName, writeLog,
 } from "../extensions/build_output.ts";
@@ -133,12 +136,22 @@ test("small, unrecognised and bypassed output is returned untouched", () => {
   }
 });
 
-test("thin results fall back to the last lines instead of a useless summary", () => {
-  const text = ["[INFO] Scanning for projects...", ...pad(download, 60), "[ERROR] BUILD FAILURE"].join("\n");
-  const result = filterOutput({ command: "mvn test", text, isError: true });
-  assert.equal(result.applied, true);
-  assert.match(result.text, /BUILD FAILURE/);
-  assert.ok(result.text.split("\n").length >= 3);
+test("a thin result is returned untouched, so an early diagnostic cannot be dropped", () => {
+  // An error first, then a wall of download noise: filtering would leave one line, so the original stands.
+  const early = ["[ERROR] Failed to execute goal: compilation failure", ...pad(download, 50)].join("\n");
+  const result = filterOutput({ command: "mvn test", text: early, isError: true });
+  assert.equal(result.applied, false, "thin output is never replaced");
+  assert.equal(result.text, early);
+  assert.match(result.text, /compilation failure/, "the only diagnostic survives");
+});
+
+test("filtering is off unless PI_RC_BUILD_FILTER asks for it", () => {
+  const text = [mavenSuccess, ...pad(download, 20)].join("\n");
+  const off = filterOutput({ command: "mvn test", text, isError: false }, {});
+  assert.equal(off.applied, false);
+  assert.equal(off.text, text);
+  const on = filterOutput({ command: "mvn test", text, isError: false }, { PI_RC_BUILD_FILTER: "1" });
+  assert.equal(on.applied, true);
 });
 
 test("Pi's own full-output path is reused instead of writing a second copy", () => {

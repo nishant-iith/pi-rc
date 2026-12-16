@@ -142,9 +142,10 @@ Recognised build and test output is condensed before it reaches the model, and t
 - The rule is subtractive. Only confidently recognised noise is removed: dependency download and progress lines, and blank lines. Everything else survives, including plugin context, warnings, error lines, `Caused by:` chains, multiline assertion diffs and code frames. Nothing is rebuilt from an allowlist.
 - Stack frames are the one structured edit: runs of frames from JDK, Kotlin, Scala, Groovy or test-framework roots, and `node_modules` frames, collapse into `[N library frames omitted]`. A frame from any other package, including a framework the project may not own, is preserved.
 - Maven success runs also append the count of warnings that appeared in the original output.
-- If filtering would leave fewer than three lines, the last 40 lines of the original are kept instead.
+- If filtering would leave fewer than three lines, the result is returned untouched. A thin result means the surviving lines may not be the ones that matter, and an early error followed by download noise would otherwise be dropped.
 - The original: Pi's own bash tool already saves the complete output when it truncates, and that path is reported rather than writing a second copy. When Pi did not truncate, the received output is written to a private per-process directory under the system temp directory, file mode `0600`, created exclusively so a repeated call id cannot overwrite an earlier log. When Pi truncated and could not save the original, the result says so instead of pretending the text is complete. Nothing deletes these files; clear them with your temp directory.
-- `PI_RC_BUILD_RAW=1` disables filtering for the session. It must be set in Pi's own environment before Pi starts, not on the command being filtered; `RAW=1` and `DEBUG=1` are also honoured for the same reason.
+- **Filtering is opt-in:** set `PI_RC_BUILD_FILTER=1` in Pi's own environment before Pi starts. With the flag unset, Pi's output is passed through unchanged. The flag is opt-in because no comparative evidence against Pi's native handling or pi-rtk-optimizer has been gathered yet, so the default stays with Pi.
+- `PI_RC_BUILD_RAW=1` disables filtering for the session even when the flag is set. It must be set in Pi's own environment before Pi starts, not on the command being filtered; `RAW=1` and `DEBUG=1` are also honoured for the same reason.
 
 Exit status, cancellation and truncation metadata are untouched: only the text content is replaced, and only when the original is recoverable.
 

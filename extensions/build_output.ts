@@ -8,7 +8,6 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 export const MIN_BYTES = 800;
 export const MIN_LINES = 15;
-export const FALLBACK_LINES = 40;
 
 export type Toolchain = "maven" | "vitest" | "jest";
 
@@ -24,6 +23,9 @@ const noise = [
   /^\[INFO\] Download(ing|ed) from\b/, /^Download(ing|ed) (from|:)\b/, /^Progress \(\d/,
   /^\s*$/, /^\[INFO\] *$/,
 ];
+
+// Filtering is opt-in: Pi's own output is the default until there is evidence this improves on it.
+export const enabled = (env: NodeJS.ProcessEnv = process.env) => /^(1|true|yes)$/i.test(env.PI_RC_BUILD_FILTER ?? "");
 
 export const bypassed = (env: NodeJS.ProcessEnv = process.env) =>
   ["PI_RC_BUILD_RAW", "RAW", "DEBUG"].some((name) => /^(1|true|yes)$/i.test(env[name] ?? ""));
@@ -69,7 +71,7 @@ export function collapseFrames(lines: string[]) {
 
 export function filterOutput(input: { command: string; text: string; isError: boolean }, env: NodeJS.ProcessEnv = process.env) {
   const unchanged = { text: input.text, applied: false as const };
-  if (bypassed(env)) return unchanged;
+  if (!enabled(env) || bypassed(env)) return unchanged;
   const tool = detectToolchain(input.command);
   if (!tool) return unchanged;
   if (Buffer.byteLength(input.text, "utf8") < MIN_BYTES && input.text.split("\n").length < MIN_LINES) return unchanged;
@@ -83,9 +85,10 @@ export function filterOutput(input: { command: string; text: string; isError: bo
     const warnings = lines.filter((line) => /\[WARNING\]/.test(line)).length;
     if (warnings) body += `\n[INFO] ${warnings} warning${warnings === 1 ? "" : "s"} in the original output`;
   }
-  if (body.split("\n").filter((line) => line.trim()).length < 3) {
-    body = lines.filter((line) => line.trim()).slice(-FALLBACK_LINES).join("\n");
-  }
+  // A thin result is a signal that most of the output was noise, and also that the part that survived may
+  // not be the part that matters: an early error followed by download lines leaves nothing here. Returning
+  // the original costs a few lines and never hides the only diagnostic.
+  if (body.split("\n").filter((line) => line.trim()).length < 3) return unchanged;
   if (!body.trim() || body === input.text.trim()) return unchanged;
   return { text: body, applied: true as const, tool };
 }
