@@ -222,18 +222,18 @@ export function createCodeNav(options: { run: Run; env?: NodeJS.ProcessEnv }) {
       const result = await options.run(settings.binary, outlineArgs(input.mode, path, input), remaining(), signal)
         .catch((error) => ({ code: 1, stdout: "", stderr: String(error) }));
       if (signal?.aborted) return cancelled();
-      const nothingFound = /nothing found/i.test(`${result.stdout}${result.stderr}`);
-      if (result.code !== 0 && !nothingFound) {
+      if (result.code !== 0) {
         return fail(`code_nav failed for ${path}: ${result.stderr.trim() || result.stdout.trim() || `exit ${result.code}`}`);
       }
+      // ast-grep emits this complete diagnostic alone or after a file path, never inside source or stderr.
+      const nothingFound = /^(?:[^\r\n]+\r?\n)?nothing found$/.test(result.stdout.trim());
       if (nothingFound && input.mode !== "symbol") return { ok: true as const, text: cap(`${path}: nothing found`).text };
       if (input.mode === "symbol" && input.symbol && nothingFound) {
         if (remaining() <= 0) return fail(`code_nav ran out of time before the member fallback for ${path}.`);
         const fallback = await options.run(settings.binary, ["outline", "--items", "structure", "--view", "expanded", "--color", "never", path], remaining(), signal)
           .catch((error) => ({ code: 1, stdout: "", stderr: String(error) }));
         if (signal?.aborted) return cancelled();
-        const fallbackNothing = /nothing found/i.test(`${fallback.stdout}${fallback.stderr}`);
-        if (fallback.code !== 0 && !fallbackNothing) {
+        if (fallback.code !== 0) {
           return fail(`code_nav failed for ${path}: ${fallback.stderr.trim() || fallback.stdout.trim() || `exit ${fallback.code}`}`);
         }
         const members = memberMatches(fallback.stdout, input.symbol);

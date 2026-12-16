@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Preserve code navigation results containing "nothing found" in source, paths or warnings; never treat a failed outline or member fallback as a successful no-match.
+- Run package-content verification through the Windows command interpreter for `npm.cmd`, and cover the check on both Linux and Windows in CI.
+
 ## 0.1.2
 
 - Preserve context figures before long path/session labels; shorten the meter bar when terminal space is limited.

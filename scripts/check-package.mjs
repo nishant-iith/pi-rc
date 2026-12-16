@@ -7,8 +7,12 @@ import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-const [packed] = JSON.parse(execFileSync(npm, ["pack", "--dry-run", "--json", "--ignore-scripts"], {
+// Windows needs an interpreter for npm.cmd; keep its command string fixed, without interpolated paths or input.
+const npm = process.platform === "win32" ? process.env.ComSpec || "cmd.exe" : "npm";
+const args = process.platform === "win32"
+  ? ["/d", "/s", "/c", "npm.cmd pack --dry-run --json --ignore-scripts"]
+  : ["pack", "--dry-run", "--json", "--ignore-scripts"];
+const [packed] = JSON.parse(execFileSync(npm, args, {
   cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"],
 }));
 
