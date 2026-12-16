@@ -160,6 +160,22 @@ The read guard is **opt-in**: set `PI_RC_CODE_NAV_GUARD=1` to intercept `read` a
 | `PI_RC_CODE_NAV_GUARD` | off | `1`, `true`, `yes` or `on` turns the read guard on |
 | `PI_RC_CODE_NAV` | unset | `0`, `false` or `off` disables the guard even when `PI_RC_CODE_NAV_GUARD` is set; the tool keeps working |
 
+## Build output
+
+Recognised build and test output is condensed before it reaches the model, and the original stays reachable.
+
+- Applies only to commands that are unambiguously a build or test run: Maven (`mvn`, `mvnw`), Vitest and Jest. A package manager's own output is not filtered, because `npm`, `pnpm` and `yarn` can run anything and cannot be classified safely.
+- Runs only when the output is at least 800 bytes or 15 lines.
+- The rule is subtractive. Only confidently recognised noise is removed: dependency download and progress lines, and blank lines. Everything else survives, including plugin context, warnings, error lines, `Caused by:` chains, multiline assertion diffs and code frames. Nothing is rebuilt from an allowlist.
+- Stack frames are the one structured edit: runs of frames from JDK, Kotlin, Scala, Groovy or test-framework roots, and `node_modules` frames, collapse into `[N library frames omitted]`. A frame from any other package, including a framework the project may not own, is preserved.
+- Maven success runs also append the count of warnings that appeared in the original output.
+- If filtering would leave fewer than three lines, the result is returned untouched. A thin result means the surviving lines may not be the ones that matter, and an early error followed by download noise would otherwise be dropped.
+- The original: Pi's own bash tool already saves the complete output when it truncates, and that path is reported rather than writing a second copy. When Pi did not truncate, the received output is written to a private per-process directory under the system temp directory, file mode `0600`, created exclusively so a repeated call id cannot overwrite an earlier log. When Pi truncated and could not save the original, the result says so instead of pretending the text is complete. Nothing deletes these files; clear them with your temp directory.
+- **Filtering is opt-in:** set `PI_RC_BUILD_FILTER=1` in Pi's own environment before Pi starts. With the flag unset, Pi's output is passed through unchanged. The flag is opt-in because no comparative evidence against Pi's native handling or pi-rtk-optimizer has been gathered yet, so the default stays with Pi.
+- `PI_RC_BUILD_RAW=1` disables filtering for the session even when the flag is set. It must be set in Pi's own environment before Pi starts, not on the command being filtered; `RAW=1` and `DEBUG=1` are also honoured for the same reason.
+
+Exit status, cancellation and truncation metadata are untouched: only the text content is replaced, and only when the original is recoverable.
+
 ## Keeping our rules through upstream updates
 
 ```text
@@ -186,7 +202,16 @@ Remove pi-rc with `pi remove <the-source-you-installed>`, then `/reload`. Indepe
 
 ## Tests
 
-Tested with Pi 1.9.1. For development, install the peer dependencies with `npm install --ignore-scripts`, then run `npm test` (Node.js 22.19+).
+Supported and tested: Pi 1.9.1 on Node.js 22.19 or newer, on Windows, macOS and Linux. For development, install the peer dependencies with `npm install --ignore-scripts`, then run `npm test`.
+
+CI installs the three direct dependencies at those tested versions, which keeps the tested combination stable without committing a lockfile:
+
+```sh
+npm install --ignore-scripts --no-save @earendil-works/pi-coding-agent@1.9.1 @earendil-works/pi-tui@1.9.1 typebox@1.3.27
+npm test
+```
+
+That pins the direct dependencies, not the transitive tree or the Node patch release; a lockfile would be needed for exact reproducibility, and this repository deliberately does not commit one. The workflow runs the suite on all three platforms, with macOS in its own job so a long runner queue cannot cancel the check before the tests start, and `node scripts/check-package.mjs` verifies that the packed package still contains every extension and skill the manifest declares. A separate, clearly labelled exploratory job runs the same tests against the latest Pi release: a failure there is visible but does not block a change, and either the fix or the supported version is updated afterwards. Ordinary CI downloads no browsers and no upstream skills, and the unit jobs use read-only permissions without credentials.
 
 Unit tests use local source fixtures and do not download skills or browsers. To check the real independent CLI, set `PI_RC_BROWSER_CLI` to its absolute `playwright-cli.js` path. Also set `PI_RC_BROWSER_SMOKE=1` for the live browser test, with Chrome installed. It uses a temporary local HTML fixture and its own browser session; it does not download a browser.
 

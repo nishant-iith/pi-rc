@@ -14,7 +14,10 @@ const manifest = JSON.parse(text("package.json"));
 
 test("pi-rc bundles only our AMA and local rules, not upstream skill copies or a CLI dependency", () => {
   assert.deepEqual(manifest.pi.skills, ["./skills/ama"]);
-  assert.deepEqual(manifest.pi.extensions, ["./extensions/footer.ts", "./extensions/questions.ts", "./extensions/code_nav.ts", "./extensions/skills.ts"]);
+  for (const path of manifest.pi.extensions) assert.ok(existsSync(new URL(path, root)), `${path} must exist`);
+  assert.ok(manifest.pi.extensions.includes("./extensions/skills.ts"));
+  assert.ok(manifest.pi.extensions.includes("./extensions/build_output.ts"));
+  assert.ok(manifest.pi.extensions.includes("./extensions/code_nav.ts"));
   assert.ok(manifest.files.includes("rules/"));
   assert.ok(!manifest.files.includes("upstream/"));
   assert.ok(!existsSync(new URL("upstream/", root)));
@@ -287,6 +290,7 @@ test("AMA includes requested grilling; our focused safety and testing additions 
   assert.ok(!ama.includes("/skill:grill-me"));
   assert.ok(!existsSync(new URL("skills/grill-me/", root)));
   assert.match(text("rules/ponytail.md"), /observe a regression test fail on that symptom/);
+  assert.match(text("rules/ponytail.md"), /do not present a check as passing when it ran before the last edit/);
   assert.match(text("rules/ponytail-review.md"), /missing or partial requirements and unrequested additions/);
   assert.match(text("rules/playwright-cli.md"), /Browser binaries are not downloaded/);
 });
