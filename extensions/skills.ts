@@ -66,10 +66,14 @@ export async function updatePackages(ctx: { cwd: string; isProjectTrusted: () =>
   mkdirSync(lockPath, { recursive: true });
   let release: (() => Promise<void>) | undefined;
   const failed = new Set<string>();
+  // Whether the pass ran at all. If the lock or the settings reload fails, no source was checked, and the
+  // report has to say that instead of implying each source was examined and found unchanged.
+  let checked = false;
   if (!offline) {
     try {
       release = await lockfile.lock(lockPath, { retries: { retries: 20, factor: 1, minTimeout: 100, maxTimeout: 100 } });
       await settings.reload();
+      checked = true;
       for (const entry of skillPackages) {
         settings.applyOverrides({ npmCommand }); // reload() intentionally drops transient overrides.
         try { await manager.update(entry.source); }
@@ -83,20 +87,22 @@ export async function updatePackages(ctx: { cwd: string; isProjectTrusted: () =>
     }
   }
   const configured = manager.listConfiguredPackages();
-  // Both scopes can hold an entry for the same source; report what is configured, not one arbitrary hit.
+  // Both scopes can hold an entry for the same source; report every configured target and its scope.
   const configuredFor = (source: string) => configured
     .filter((entry) => hasSource([entry.source], source, ctx.cwd, agentDir))
-    .map((entry) => entry.source);
+    .map((entry) => `${entry.source} [${entry.scope}]`);
   const lines = skillPackages.map((entry) => {
     const found = configuredFor(entry.source);
     if (!found.length) return `not configured: ${entry.source} (pi-rc installs it on the next start)`;
     const configuredLine = found.join(", ");
-    if (offline) return `offline, using the installed copy: ${configuredLine} (pi-rc requests ${shortPin(entry.source)})`;
-    if (failed.has(entry.source)) return `update failed, installed copy left in place: ${configuredLine}`;
+    if (offline) return `offline, not checked: ${configuredLine} (pi-rc requests ${shortPin(entry.source)})`;
+    if (!checked) return `not checked, the update pass did not run: ${configuredLine}`;
+    if (failed.has(entry.source)) return `update failed for ${configuredLine}: an earlier target may already have moved, so check the installed copy`;
     const reported = changed.filter((line) => line.includes(identity(entry.source)));
     if (reported.length) return reported.join("; ");
-    const pin = sourcePin(found[0]);
-    return `unchanged at ${pin ? pin.slice(0, 7) : "its configured ref"}: ${configuredLine} (pi-rc requests ${shortPin(entry.source)})`;
+    // A configured ref, or the absence of a progress event, is not evidence of what is installed: native
+    // Pi update skips exact npm versions and may not report per-target work.
+    return `no update reported: ${configuredLine} (pi-rc requests ${shortPin(entry.source)}; the installed copy was not verified)`;
   });
   return { lines, failures };
 }
@@ -107,7 +113,6 @@ export default function (pi: ExtensionAPI) {
     const agentDir = getAgentDir();
     const { settings, manager, npmCommand } = packageManager(ctx, agentDir);
     const warn = (message: string) => ctx.hasUI ? ctx.ui.notify(message, "warning") : console.error(`[pi-rc] ${message}`);
-    const note = (message: string) => ctx.hasUI ? ctx.ui.notify(message, "info") : console.error(`[pi-rc] ${message}`);
     const failures: string[] = [];
     const offline = offlineRequested();
     const update = updatesRequested();

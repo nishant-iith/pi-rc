@@ -246,7 +246,8 @@ test("a failed update is reported and the configured entry is left alone", async
     await f.commands.get("pi-rc")!("update", f.ctx);
     assert.equal(await readFile(path, "utf8"), before, "a failed update changes no configuration");
     const reported = f.warnings.at(-1)!;
-    assert.match(reported, /update failed, installed copy left in place/);
+    assert.match(reported, /update failed for git:github\.com\/DietrichGebert\/ponytail/);
+    assert.match(reported, /an earlier target may already have moved, so check the installed copy/);
     assert.match(reported, /Cannot move checkout/);
   } finally { await f.close(); }
 });
@@ -264,7 +265,8 @@ test("/pi-rc update reports changed and unchanged pins and refuses to run offlin
     await handler!("update", f.ctx);
     assert.equal(f.updates.length, 3);
     assert.match(f.notes.at(-1)!, /npm:@playwright\/cli 0\.1\.26 -> 0\.2\.0/);
-    assert.match(f.notes.at(-1)!, /unchanged at 4b36f09: git:github\.com\/DietrichGebert\/ponytail@4b36f09/);
+    assert.match(f.notes.at(-1)!, /no update reported: git:github\.com\/DietrichGebert\/ponytail@4b36f09[^ ]* \[user\]/);
+    assert.match(f.notes.at(-1)!, /the installed copy was not verified/);
     assert.equal(f.reloads, 1, "reload once after a successful update");
     process.env.PI_OFFLINE = "1";
     f.updates.length = 0;
@@ -407,3 +409,35 @@ test("AMA includes requested grilling; our focused safety and testing additions 
   assert.match(text("rules/ponytail-review.md"), /missing or partial requirements and unrequested additions/);
   assert.match(text("rules/playwright-cli.md"), /Browser binaries are not downloaded/);
 });
+
+test("a skipped update pass reports nothing as checked", async () => {
+  const f = await fixture();
+  try {
+    await f.start();
+    f.update.mock.mockImplementation(async () => { throw new Error("Lock file is already being held"); });
+    await f.commands.get("pi-rc")!("update", f.ctx);
+    const reported = f.warnings.at(-1)!;
+    assert.match(reported, /update failed for /, "the failure is reported per source");
+    assert.match(reported, /check the installed copy/);
+  } finally { await f.close(); }
+});
+
+test("a partial failure does not claim every installed copy was left in place", async () => {
+  const f = await fixture();
+  try {
+    await f.start();
+    let call = 0;
+    f.update.mock.mockImplementation(async function (this: any, source?: string) {
+      call += 1;
+      f.updates.push(source!);
+      if (call === 2) throw new Error("Cannot move checkout");
+      (this as any).emitProgress({ type: "result", action: "update", source, message: `${source} old -> new` });
+    });
+    await f.commands.get("pi-rc")!("update", f.ctx);
+    const reported = f.warnings.at(-1)!;
+    assert.match(reported, /old -> new/, "the target that did move is reported as changed");
+    assert.match(reported, /update failed for .*an earlier target may already have moved/);
+    assert.ok(!/installed copy left in place/.test(reported), "no blanket promise about installed copies");
+  } finally { await f.close(); }
+});
+
