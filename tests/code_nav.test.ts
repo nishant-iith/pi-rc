@@ -337,6 +337,76 @@ test("a cancelled detection is not cached, so the next navigation retries", asyn
   assert.deepEqual(calls.slice(0, 2), ["--version", "outline"]);
 });
 
+test("a version probe that times out and returns nonzero is transient, not a missing binary", async () => {
+  let first = true;
+  const run: Run = async (command, args) => {
+    if (args[0] === "--version" && first) {
+      first = false;
+      await new Promise((r) => setTimeout(r, 150));
+      return { code: 1, stdout: "", stderr: "Command failed: ast-grep --version" };
+    }
+    return args[0] === "--version"
+      ? { code: 0, stdout: "ast-grep 0.45.3", stderr: "" }
+      : { code: 0, stdout: "Usage", stderr: "" };
+  };
+  const detected = await detect(run, "ast-grep", { timeout: 100 });
+  assert.equal(detected.available, false);
+  assert.equal((detected as { transient?: boolean }).transient, true, "a timed-out probe says nothing about the binary");
+  assert.notEqual(detected.reason, "`ast-grep` was not found or did not run");
+  const retry = await detect(run, "ast-grep", { timeout: 5000 });
+  assert.equal(retry.available, true, "the healthy retry detects the binary");
+});
+
+test("an outline probe that times out and returns nonzero is transient, not an outdated binary", async () => {
+  let first = true;
+  const run: Run = async (command, args) => {
+    if (args[0] === "outline" && first) {
+      first = false;
+      await new Promise((r) => setTimeout(r, 150));
+      return { code: 2, stdout: "", stderr: "Command failed: ast-grep outline --help" };
+    }
+    return args[0] === "--version"
+      ? { code: 0, stdout: "ast-grep 0.45.3", stderr: "" }
+      : { code: 0, stdout: "Usage", stderr: "" };
+  };
+  const detected = await detect(run, "ast-grep", { timeout: 100 });
+  assert.equal(detected.available, false);
+  assert.equal((detected as { transient?: boolean }).transient, true, "a timed-out probe says nothing about outline support");
+  assert.notEqual(detected.reason, "`ast-grep` is too old: it has no outline subcommand");
+  const retry = await detect(run, "ast-grep", { timeout: 5000 });
+  assert.equal(retry.available, true);
+});
+
+test("a runner-reported timeout is transient even when the budget has not run out", async () => {
+  const run: Run = async (command, args) => args[0] === "--version"
+    ? { code: 1, timedOut: true, stdout: "", stderr: "killed by timeout" }
+    : { code: 0, stdout: "Usage", stderr: "" };
+  const detected = await detect(run, "ast-grep", { timeout: 5000 });
+  assert.equal(detected.available, false);
+  assert.equal((detected as { transient?: boolean }).transient, true);
+  assert.equal(detected.reason, "the version probe timed out");
+});
+
+test("a timed-out detection is not cached, so the next navigation retries", async () => {
+  let healthy = false;
+  const calls: string[] = [];
+  const run: Run = async (command, args) => {
+    calls.push(args[0]);
+    if (args[0] === "--version") {
+      if (!healthy) { await new Promise((r) => setTimeout(r, 150)); return { code: 1, stdout: "", stderr: "timeout" }; }
+      return { code: 0, stdout: "ast-grep 0.45.3", stderr: "" };
+    }
+    return { code: 0, stdout: "Usage", stderr: "" };
+  };
+  const nav = createCodeNav({ run, env: {} });
+  const detected = await nav.start(run, { timeout: 100 });
+  assert.equal(detected.available, false);
+  assert.equal(nav.available, false, "a timed-out probe is not cached as a verdict");
+  healthy = true;
+  const again = await nav.start(run, { timeout: 5000 });
+  assert.equal(again.available, true, "the retry succeeds once the probe can answer");
+});
+
 test("an expired deadline during detection is retried rather than cached", async () => {
   let first = true;
   const calls: string[] = [];

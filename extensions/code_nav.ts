@@ -22,7 +22,9 @@ export const details = ["expanded", "signatures", "digest", "names"] as const;
 export type Mode = typeof modes[number];
 export type Detail = typeof details[number];
 
-export interface RunResult { code: number; stdout: string; stderr: string }
+// `timedOut` lets a runner say the child was killed by its own timeout. That is a statement about the
+// probe, not about the binary, so detection treats it as transient instead of as a verdict.
+export interface RunResult { code: number; stdout: string; stderr: string; timedOut?: boolean }
 export type Run = (command: string, args: string[], timeout: number, signal?: AbortSignal) => Promise<RunResult>;
 
 const truthy = (value: string | undefined) => /^(1|true|yes|on)$/i.test(value ?? "");
@@ -45,7 +47,9 @@ export function config(env: NodeJS.ProcessEnv = process.env) {
 export const defaultRun: Run = (command, args, timeout, signal) => new Promise((resolveRun) => {
   execFile(command, args, { timeout, maxBuffer: 4 * 1024 * 1024, windowsHide: true, signal }, (error, stdout, stderr) => {
     const code = error ? (typeof (error as NodeJS.ErrnoException).code === "number" ? (error as unknown as { code: number }).code : 1) : 0;
-    resolveRun({ code, stdout: String(stdout ?? ""), stderr: String(stderr ?? (error ? error.message : "")) });
+    // A timeout arrives as a nonzero code, so the flag is the only way to tell it apart from a real failure.
+    const timedOut = Boolean(error && (error as { killed?: boolean }).killed);
+    resolveRun({ code, timedOut, stdout: String(stdout ?? ""), stderr: String(stderr ?? (error ? error.message : "")) });
   });
 });
 
@@ -62,12 +66,21 @@ export async function detect(run: Run, binary: string, budget?: { signal?: Abort
   }
   if (signal?.aborted) return { available: false as const, transient: true, reason: "cancelled before detection" };
   if (remaining() <= 0) return { available: false as const, transient: true, reason: "ran out of time before detection" };
+  // A probe killed by its own timeout also reports a nonzero code, so the deadline is checked before any
+  // exit code is classified: a working binary that ran out of time is not a missing or outdated binary.
+  const stopped = (probe: string) => signal?.aborted
+    ? `cancelled during detection (${probe})`
+    : remaining() <= 0 ? `ran out of time during detection (${probe})` : undefined;
+
   const version = await run(binary, ["--version"], Math.max(1, remaining()), signal).catch(() => undefined);
-  if (signal?.aborted) return { available: false as const, transient: true, reason: "cancelled during detection" };
+  const afterVersion = stopped("version probe");
+  if (afterVersion) return { available: false as const, transient: true, reason: afterVersion };
+  if (version?.timedOut) return { available: false as const, transient: true, reason: "the version probe timed out" };
   if (!version || version.code !== 0) return { available: false as const, reason: `\`${binary}\` was not found or did not run` };
-  if (remaining() <= 0) return { available: false as const, transient: true, reason: "ran out of time between detection probes" };
   const outline = await run(binary, ["outline", "--help"], Math.max(1, remaining()), signal).catch(() => undefined);
-  if (signal?.aborted) return { available: false as const, transient: true, reason: "cancelled during detection" };
+  const afterOutline = stopped("outline probe");
+  if (afterOutline) return { available: false as const, transient: true, reason: afterOutline };
+  if (outline?.timedOut) return { available: false as const, transient: true, reason: "the outline probe timed out" };
   if (!outline || outline.code !== 0) return { available: false as const, reason: `\`${binary}\` is too old: it has no outline subcommand` };
   return { available: true as const, version: version.stdout.trim().split("\n")[0] ?? "" };
 }
