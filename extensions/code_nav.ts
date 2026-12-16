@@ -49,17 +49,25 @@ export const defaultRun: Run = (command, args, timeout, signal) => new Promise((
   });
 });
 
-// Detected once per session: the binary must exist and its outline subcommand must be supported.
+// Detection runs at most once per session, and only on a navigation that asked for it. The two probes
+// share one deadline: the remaining budget is recomputed before each launch and the second probe is not
+// started once it is spent. A cancelled or expired detection is reported as transient, so a later
+// navigation can retry instead of caching a working binary as missing.
 export async function detect(run: Run, binary: string, budget?: { signal?: AbortSignal; timeout: number }) {
-  const timeout = Math.max(1, budget?.timeout ?? TIMEOUT_MS);
+  const deadline = Date.now() + Math.max(1, budget?.timeout ?? TIMEOUT_MS);
+  const remaining = () => deadline - Date.now();
   const signal = budget?.signal;
   if (/\.(cmd|bat)$/i.test(binary)) {
     return { available: false as const, reason: `\`${binary}\` is a Windows shell shim, which cannot be run without a shell; point PI_RC_AST_GREP at ast-grep.exe` };
   }
-  const version = await run(binary, ["--version"], timeout, signal).catch(() => undefined);
+  if (signal?.aborted) return { available: false as const, transient: true, reason: "cancelled before detection" };
+  if (remaining() <= 0) return { available: false as const, transient: true, reason: "ran out of time before detection" };
+  const version = await run(binary, ["--version"], Math.max(1, remaining()), signal).catch(() => undefined);
+  if (signal?.aborted) return { available: false as const, transient: true, reason: "cancelled during detection" };
   if (!version || version.code !== 0) return { available: false as const, reason: `\`${binary}\` was not found or did not run` };
-  if (signal?.aborted) return { available: false as const, reason: "cancelled" };
-  const outline = await run(binary, ["outline", "--help"], Math.max(1, timeout), signal).catch(() => undefined);
+  if (remaining() <= 0) return { available: false as const, transient: true, reason: "ran out of time between detection probes" };
+  const outline = await run(binary, ["outline", "--help"], Math.max(1, remaining()), signal).catch(() => undefined);
+  if (signal?.aborted) return { available: false as const, transient: true, reason: "cancelled during detection" };
   if (!outline || outline.code !== 0) return { available: false as const, reason: `\`${binary}\` is too old: it has no outline subcommand` };
   return { available: true as const, version: version.stdout.trim().split("\n")[0] ?? "" };
 }
@@ -158,8 +166,13 @@ export function createCodeNav(options: { run: Run; env?: NodeJS.ProcessEnv }) {
     // and its cancellation, so a cancelled or timed-out navigation never waits on detection first.
     async start(run = options.run, budget?: { signal?: AbortSignal; timeout: number }) {
       if (detected) return { available, reason };
-      if (budget?.signal?.aborted) return { available: false, reason: "cancelled" };
+      if (budget?.signal?.aborted) return { available: false, reason: "cancelled before detection" };
       const result = await detect(run, settings.binary, budget);
+      // Only a definitive answer is cached. A cancellation or an expired deadline says nothing about the
+      // binary, so the next navigation tries again instead of needing a restart.
+      if (!result.available && (result as { transient?: boolean }).transient) {
+        return { available: false, reason: result.reason };
+      }
       detected = true;
       available = result.available;
       reason = result.available ? "" : result.reason;

@@ -304,3 +304,52 @@ test("the detection probes share the navigation budget and honour the signal", a
   assert.ok(calls[0].timeout <= 5000 && calls[1].timeout <= 5000, "both probes stay inside the 5 second budget");
 });
 
+test("a slow first probe leaves no budget for the second", async () => {
+  const calls: { args: string[]; timeout: number }[] = [];
+  const run = async (command: string, args: string[], timeout: number) => {
+    calls.push({ args, timeout });
+    if (args[0] === "--version") { await new Promise((r) => setTimeout(r, 300)); return { code: 0, stdout: "ast-grep 0.45.3", stderr: "" }; }
+    return { code: 0, stdout: "Usage", stderr: "" };
+  };
+  const detected = await detect(run, "ast-grep", { timeout: 200 });
+  assert.equal(detected.available, false, "the deadline expired between probes");
+  assert.equal((detected as { transient?: boolean }).transient, true, "an expired deadline is transient, not a verdict");
+  assert.equal(calls.length, 1, "the second probe never starts once the budget is spent");
+});
+
+test("a cancelled detection is not cached, so the next navigation retries", async () => {
+  let healthy = false;
+  const calls: string[] = [];
+  const run = async (command: string, args: string[]) => {
+    calls.push(args[0]);
+    if (args[0] === "--version") return healthy ? { code: 0, stdout: "ast-grep 0.45.3", stderr: "" } : { code: 1, stdout: "", stderr: "interrupted" };
+    return { code: 0, stdout: "Usage", stderr: "" };
+  };
+  const nav = createCodeNav({ run, env: {} });
+  const controller = new AbortController();
+  controller.abort();
+  const first = await nav.outline({ mode: "outline", path: "a.ts" }, "/tmp", controller.signal);
+  assert.equal(first.ok, false);
+  assert.equal(calls.length, 0, "nothing ran on the cancelled call");
+  healthy = true;
+  const second = await nav.outline({ mode: "outline", path: "a.ts" }, "/tmp");
+  assert.equal(second.ok, true, "a healthy retry after a cancellation still detects the binary");
+  assert.deepEqual(calls.slice(0, 2), ["--version", "outline"]);
+});
+
+test("an expired deadline during detection is retried rather than cached", async () => {
+  let first = true;
+  const calls: string[] = [];
+  const run = async (command: string, args: string[]) => {
+    calls.push(args[0]);
+    if (first) { first = false; await new Promise((r) => setTimeout(r, 150)); }
+    return args[0] === "--version" ? { code: 0, stdout: "ast-grep 0.45.3", stderr: "" } : { code: 0, stdout: "Usage", stderr: "" };
+  };
+  const nav = createCodeNav({ run, env: {} });
+  const detected = await nav.start(run, { timeout: 100 });
+  assert.equal(detected.available, false);
+  assert.equal(nav.available, false, "a transient failure is not cached as a verdict");
+  const again = await nav.start(run, { timeout: 5000 });
+  assert.equal(again.available, true, "the retry succeeds once there is budget");
+});
+
