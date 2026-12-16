@@ -196,31 +196,25 @@ test("PI_RC_UPDATE=1 runs the opt-in update pass over our own sources only", asy
   } finally { await f.close(); }
 });
 
-test("unpinned defaults from earlier releases are migrated to the reviewed pins, keeping filters and user pins", async () => {
+test("an existing unpinned configuration is left exactly as it is", async () => {
   const f = await fixture();
   try {
     await f.start();
     const path = join(f.directory, "settings.json");
-    await writeFile(path, JSON.stringify({ theme: "light", packages: [
+    const before = JSON.stringify({ theme: "light", packages: [
       { source: "git:github.com/DietrichGebert/ponytail", skills: [] },
       { source: "npm:@playwright/cli" },
       { source: "git:github.com/mattpocock/skills@v1.2.3" },
       "npm:unrelated@1.0.0",
-    ] }));
+    ] });
+    await writeFile(path, before);
+    f.installs.length = 0;
+    f.updates.length = 0;
     await f.start();
-    const saved = JSON.parse(await readFile(path, "utf8"));
-    assert.deepEqual(saved.packages, [
-      { source: skillPackages[0].source, skills: [] },
-      { source: skillPackages[1].source },
-      { source: "git:github.com/mattpocock/skills@v1.2.3" },
-      "npm:unrelated@1.0.0",
-    ]);
-    assert.equal(saved.theme, "light");
-    assert.equal(f.installs.length, 3, "already configured sources are not reinstalled");
-    assert.deepEqual(f.updates, [skillPackages[0].source, skillPackages[1].source], "each migrated pin reconciles the installed copy");
-    assert.equal(f.notes.length, 1);
-    assert.match(f.notes[0], /Pinned upstream skills/);
-    assert.match(f.notes[0], /4b36f09/);
+    assert.equal(await readFile(path, "utf8"), before, "pi-rc never rewrites an existing configuration");
+    assert.deepEqual(f.installs, [], "nothing is installed over an existing entry");
+    assert.deepEqual(f.updates, [], "and nothing is moved silently");
+    assert.deepEqual(f.notes, []);
     assert.deepEqual(f.warnings, []);
   } finally { await f.close(); }
 });
@@ -242,22 +236,18 @@ test("a source that only looks like a default is left alone", async () => {
   } finally { await f.close(); }
 });
 
-test("a pin that cannot be reconciled is rolled back instead of claimed", async () => {
+test("a failed update is reported and the configured entry is left alone", async () => {
   const f = await fixture();
   try {
     await f.start();
     const path = join(f.directory, "settings.json");
-    await writeFile(path, JSON.stringify({ packages: [{ source: "git:github.com/DietrichGebert/ponytail", skills: [] }] }));
+    const before = await readFile(path, "utf8");
     f.update.mock.mockImplementation(async () => { throw new Error("Cannot move checkout"); });
-    await f.start();
-    const saved = JSON.parse(await readFile(path, "utf8"));
-    const sources = saved.packages.map((entry: { source: string } | string) => typeof entry === "string" ? entry : entry.source);
-    assert.ok(sources.includes("git:github.com/DietrichGebert/ponytail"), "the unenforced pin is not left in settings");
-    assert.ok(!sources.includes(skillPackages[0].source), "the pinned source is rolled back");
-    assert.equal(f.warnings.length, 1);
-    assert.match(f.warnings[0], /could not move the installed copy to 4b36f09/);
-    assert.match(f.warnings[0], /Cannot move checkout/);
-    assert.deepEqual(f.notes, [], "nothing is announced as pinned");
+    await f.commands.get("pi-rc")!("update", f.ctx);
+    assert.equal(await readFile(path, "utf8"), before, "a failed update changes no configuration");
+    const reported = f.warnings.at(-1)!;
+    assert.match(reported, /update failed, installed copy left in place/);
+    assert.match(reported, /Cannot move checkout/);
   } finally { await f.close(); }
 });
 
@@ -274,7 +264,7 @@ test("/pi-rc update reports changed and unchanged pins and refuses to run offlin
     await handler!("update", f.ctx);
     assert.equal(f.updates.length, 3);
     assert.match(f.notes.at(-1)!, /npm:@playwright\/cli 0\.1\.26 -> 0\.2\.0/);
-    assert.match(f.notes.at(-1)!, /no change \(configured at 4b36f09; pi-rc requests 4b36f09\)/);
+    assert.match(f.notes.at(-1)!, /unchanged at 4b36f09: git:github\.com\/DietrichGebert\/ponytail@4b36f09/);
     assert.equal(f.reloads, 1, "reload once after a successful update");
     process.env.PI_OFFLINE = "1";
     f.updates.length = 0;
