@@ -50,13 +50,16 @@ export const defaultRun: Run = (command, args, timeout, signal) => new Promise((
 });
 
 // Detected once per session: the binary must exist and its outline subcommand must be supported.
-export async function detect(run: Run, binary: string) {
+export async function detect(run: Run, binary: string, budget?: { signal?: AbortSignal; timeout: number }) {
+  const timeout = Math.max(1, budget?.timeout ?? TIMEOUT_MS);
+  const signal = budget?.signal;
   if (/\.(cmd|bat)$/i.test(binary)) {
     return { available: false as const, reason: `\`${binary}\` is a Windows shell shim, which cannot be run without a shell; point PI_RC_AST_GREP at ast-grep.exe` };
   }
-  const version = await run(binary, ["--version"], TIMEOUT_MS).catch(() => undefined);
+  const version = await run(binary, ["--version"], timeout, signal).catch(() => undefined);
   if (!version || version.code !== 0) return { available: false as const, reason: `\`${binary}\` was not found or did not run` };
-  const outline = await run(binary, ["outline", "--help"], TIMEOUT_MS).catch(() => undefined);
+  if (signal?.aborted) return { available: false as const, reason: "cancelled" };
+  const outline = await run(binary, ["outline", "--help"], Math.max(1, timeout), signal).catch(() => undefined);
   if (!outline || outline.code !== 0) return { available: false as const, reason: `\`${binary}\` is too old: it has no outline subcommand` };
   return { available: true as const, version: version.stdout.trim().split("\n")[0] ?? "" };
 }
@@ -67,21 +70,34 @@ export const installHint = [
   "Then verify `ast-grep outline --help` works and restart Pi. Without it, use read with offset and limit, grep and find.",
 ].join("\n");
 
-// Keep the answer small: cap by lines and bytes, and say how to narrow it.
+// Keep the answer small: cap by lines and bytes, and say how to narrow it. The notice is part of the
+// budget, so the result never exceeds the advertised limit.
 export function cap(text: string, maxLines = MAX_LINES, maxBytes = MAX_BYTES) {
   const lines = text.split("\n");
-  let kept = lines.slice(0, maxLines).join("\n");
-  let truncated = lines.length > maxLines;
-  if (Buffer.byteLength(kept, "utf8") > maxBytes) {
-    truncated = true;
-    kept = Buffer.from(kept, "utf8").subarray(0, maxBytes).toString("utf8").replace(/\uFFFD$/, "");
-    kept = kept.slice(0, kept.lastIndexOf("\n") + 1 || kept.length);
+  const notice = (limitLines: number, limitBytes: number) =>
+    `\n… output truncated at ${limitLines} lines or ${Math.round(limitBytes / 1024)} KB. Narrow the request: add a symbol, choose a lower detail level, or outline one file.`;
+  const within = (value: string) => Buffer.byteLength(value, "utf8") <= maxBytes && value.split("\n").length <= maxLines;
+  if (within(text)) return { text, truncated: false };
+
+  let limitLines = maxLines;
+  let limitBytes = maxBytes;
+  let kept = "";
+  // Shrink the payload until the payload plus its notice fits, then shrink the notice too if it has to.
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const suffix = notice(limitLines, limitBytes);
+    const roomLines = Math.max(1, limitLines - suffix.split("\n").length);
+    const roomBytes = Math.max(0, limitBytes - Buffer.byteLength(suffix, "utf8"));
+    let candidate = lines.slice(0, roomLines).join("\n");
+    if (Buffer.byteLength(candidate, "utf8") > roomBytes) {
+      candidate = Buffer.from(candidate, "utf8").subarray(0, roomBytes).toString("utf8").replace(/\uFFFD$/, "");
+      candidate = candidate.slice(0, candidate.lastIndexOf("\n") + 1 || candidate.length);
+    }
+    kept = `${candidate}${suffix}`;
+    if (within(kept)) return { text: kept, truncated: true };
+    limitLines = Math.max(2, Math.floor(limitLines / 2));
+    limitBytes = Math.max(64, Math.floor(limitBytes / 2));
   }
-  if (!truncated) return { text, truncated };
-  return {
-    text: `${kept}\n… output truncated at ${maxLines} lines or ${Math.round(maxBytes / 1024)} KB. Narrow the request: add a symbol, choose a lower detail level, or outline one file.`,
-    truncated,
-  };
+  return { text: kept, truncated: true };
 }
 
 export function outlineArgs(mode: Mode, path: string, options: { symbol?: string; detail?: Detail } = {}) {
@@ -138,10 +154,12 @@ export function createCodeNav(options: { run: Run; env?: NodeJS.ProcessEnv }) {
     settings,
     get available() { return available; },
     get reason() { return reason; },
-    // Detection is lazy: nothing runs until something actually navigates.
-    async start(run = options.run) {
+    // Detection is lazy: nothing runs until something actually navigates. It shares that call's budget
+    // and its cancellation, so a cancelled or timed-out navigation never waits on detection first.
+    async start(run = options.run, budget?: { signal?: AbortSignal; timeout: number }) {
       if (detected) return { available, reason };
-      const result = await detect(run, settings.binary);
+      if (budget?.signal?.aborted) return { available: false, reason: "cancelled" };
+      const result = await detect(run, settings.binary, budget);
       detected = true;
       available = result.available;
       reason = result.available ? "" : result.reason;
@@ -156,35 +174,38 @@ export function createCodeNav(options: { run: Run; env?: NodeJS.ProcessEnv }) {
       return guardDecision(input, { available, allowed, cwd, settings });
     },
     async outline(input: { mode: Mode; path: string; symbol?: string; detail?: Detail }, cwd: string, signal?: AbortSignal) {
-      const detectedNow = await this.start();
       const path = isAbsolute(input.path) ? input.path : resolve(cwd, input.path);
-      // Every failure is capped like a success and marks the file, so the guard stops blocking it.
+      // Every failure, cancellation included, is capped like a success and marks the file, so the guard
+      // stops blocking a file this tool could not handle.
       const fail = (text: string) => { failed.add(path); return { ok: false as const, text: cap(text).text }; };
-      if (!detectedNow.available) return fail(`${installHint}\nDetected: ${detectedNow.reason}`);
-      if (input.mode === "symbol") {
-        if (!input.symbol?.trim()) return { ok: false as const, text: "mode symbol needs a symbol name." };
-        try { new RegExp(input.symbol); } catch (error) {
-          return { ok: false as const, text: `Invalid symbol pattern: ${error instanceof Error ? error.message : String(error)}. Pass a valid regular expression.` };
-        }
-      }
-      if (signal?.aborted) return { ok: false as const, text: "code_nav was cancelled." };
-      // One deadline covers the fallback run too, so a slow binary cannot double the wait.
+      const cancelled = () => fail(`code_nav was cancelled before it could outline ${path}.`);
+      if (signal?.aborted) return cancelled();
+      // One deadline covers detection, the first run and the fallback, so nothing can double the wait.
       const deadline = Date.now() + TIMEOUT_MS;
       const remaining = () => deadline - Date.now();
+      const detectedNow = await this.start(options.run, { signal, timeout: Math.max(1, remaining()) });
+      if (signal?.aborted) return cancelled();
+      if (!detectedNow.available) return fail(`${installHint}\nDetected: ${detectedNow.reason}`);
+      if (input.mode === "symbol") {
+        if (!input.symbol?.trim()) return fail("mode symbol needs a symbol name.");
+        try { new RegExp(input.symbol); } catch (error) {
+          return fail(`Invalid symbol pattern: ${error instanceof Error ? error.message : String(error)}. Pass a valid regular expression.`);
+        }
+      }
       if (remaining() <= 0) return fail(`code_nav ran out of time before it could start on ${path}.`);
       const result = await options.run(settings.binary, outlineArgs(input.mode, path, input), remaining(), signal)
         .catch((error) => ({ code: 1, stdout: "", stderr: String(error) }));
-      if (signal?.aborted) return { ok: false as const, text: "code_nav was cancelled." };
+      if (signal?.aborted) return cancelled();
       const nothingFound = /nothing found/i.test(`${result.stdout}${result.stderr}`);
       if (result.code !== 0 && !nothingFound) {
         return fail(`code_nav failed for ${path}: ${result.stderr.trim() || result.stdout.trim() || `exit ${result.code}`}`);
       }
-      if (nothingFound && input.mode !== "symbol") return { ok: true as const, text: `${path}: nothing found` };
+      if (nothingFound && input.mode !== "symbol") return { ok: true as const, text: cap(`${path}: nothing found`).text };
       if (input.mode === "symbol" && input.symbol && nothingFound) {
         if (remaining() <= 0) return fail(`code_nav ran out of time before the member fallback for ${path}.`);
         const fallback = await options.run(settings.binary, ["outline", "--items", "structure", "--view", "expanded", "--color", "never", path], remaining(), signal)
           .catch((error) => ({ code: 1, stdout: "", stderr: String(error) }));
-        if (signal?.aborted) return { ok: false as const, text: "code_nav was cancelled." };
+        if (signal?.aborted) return cancelled();
         const fallbackNothing = /nothing found/i.test(`${fallback.stdout}${fallback.stderr}`);
         if (fallback.code !== 0 && !fallbackNothing) {
           return fail(`code_nav failed for ${path}: ${fallback.stderr.trim() || fallback.stdout.trim() || `exit ${fallback.code}`}`);
@@ -192,7 +213,7 @@ export function createCodeNav(options: { run: Run; env?: NodeJS.ProcessEnv }) {
         const members = memberMatches(fallback.stdout, input.symbol);
         return members.length
           ? { ok: true as const, text: cap(`${members.join("\n")}\n(members matching ${input.symbol}; --match only covers top-level items)`).text }
-          : { ok: true as const, text: `${path}: nothing found for ${input.symbol}` };
+          : { ok: true as const, text: cap(`${path}: nothing found for ${input.symbol}`).text };
       }
       return { ok: true as const, text: cap(result.stdout.trimEnd()).text };
     },

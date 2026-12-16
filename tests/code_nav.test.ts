@@ -53,13 +53,14 @@ test("output caps by lines and bytes with a narrowing hint", () => {
   const many = Array.from({ length: MAX_LINES + 20 }, (_, index) => `line ${index}`).join("\n");
   const capped = cap(many);
   assert.equal(capped.truncated, true);
-  assert.equal(capped.text.split("\n").length, MAX_LINES + 1, "120 kept lines plus the hint");
-  assert.match(capped.text, /truncated at 120 lines or 8 KB/);
+  assert.ok(capped.text.split("\n").length <= MAX_LINES, "the notice is inside the line budget, not on top of it");
+  assert.match(capped.text, /truncated at \d+ lines or \d+ KB/);
   assert.match(capped.text, /Narrow the request/);
   const wide = Array.from({ length: 40 }, () => "x".repeat(400)).join("\n");
   const bytes = cap(wide);
   assert.equal(bytes.truncated, true);
-  assert.ok(Buffer.byteLength(bytes.text, "utf8") < MAX_BYTES + 300);
+  assert.ok(Buffer.byteLength(bytes.text, "utf8") <= MAX_BYTES, "the notice is inside the byte budget too");
+  assert.match(bytes.text, /Narrow the request/);
   assert.match(bytes.text, /Narrow the request/);
 });
 
@@ -260,5 +261,46 @@ test("no second process starts once the deadline is spent", async () => {
   assert.equal(result.ok, false);
   assert.match(result.text, /ran out of time before the member fallback/);
   assert.equal(calls.filter((args) => args[0] === "outline" && !args.includes("--help")).length, 1, "the fallback never starts after the budget is gone");
+});
+
+test("cancellation and invalid symbols also fail open for that file", async () => {
+  const nav = createCodeNav({ run: runner([{ stdout: "ast-grep 0.45.3" }, { stdout: "Usage" }, { stdout: digest }]), env: { PI_RC_CODE_NAV_GUARD: "1" } });
+  nav.setActiveTools(["read", "code_nav"]);
+  const controller = new AbortController();
+  controller.abort();
+  const cancelled = await nav.outline({ mode: "outline", path: "big.ts" }, "/tmp", controller.signal);
+  assert.equal(cancelled.ok, false);
+  assert.match(cancelled.text, /cancelled/);
+  assert.equal(nav.guard({ path: resolve("/tmp", "big.ts") }, "/tmp"), undefined, "a cancelled outline must not leave the file blocked");
+
+  const invalid = await nav.outline({ mode: "symbol", path: "other.ts", symbol: "[" }, "/tmp");
+  assert.equal(invalid.ok, false);
+  assert.match(invalid.text, /Invalid symbol pattern/);
+  assert.equal(nav.guard({ path: resolve("/tmp", "other.ts") }, "/tmp"), undefined, "an invalid pattern must not leave the file blocked");
+});
+
+test("a cancelled navigation never starts detection", async () => {
+  const calls: string[][] = [];
+  const nav = createCodeNav({ run: runner([{ stdout: "ast-grep 0.45.3" }, { stdout: "Usage" }], calls), env: {} });
+  const controller = new AbortController();
+  controller.abort();
+  const result = await nav.outline({ mode: "outline", path: "big.ts" }, "/tmp", controller.signal);
+  assert.equal(result.ok, false);
+  assert.equal(calls.length, 0, "nothing runs, not even detection, once the caller has cancelled");
+});
+
+test("the detection probes share the navigation budget and honour the signal", async () => {
+  const calls: { args: string[]; timeout: number; signal?: AbortSignal }[] = [];
+  const run = async (command: string, args: string[], timeout: number, signal?: AbortSignal) => {
+    calls.push({ args, timeout, signal });
+    return args[0] === "--version" ? { code: 0, stdout: "ast-grep 0.45.3", stderr: "" } : { code: 0, stdout: "Usage", stderr: "" };
+  };
+  const nav = createCodeNav({ run, env: {} });
+  const controller = new AbortController();
+  await nav.outline({ mode: "outline", path: "a.ts" }, "/tmp", controller.signal);
+  assert.equal(calls.length, 3, "two detection probes, then the outline call");
+  assert.deepEqual(calls[2].args.slice(0, 2), ["outline", "--items"], "the third call is the navigation itself");
+  assert.equal(calls[0].signal, controller.signal, "the signal reaches detection");
+  assert.ok(calls[0].timeout <= 5000 && calls[1].timeout <= 5000, "both probes stay inside the 5 second budget");
 });
 
