@@ -8,9 +8,9 @@ Pinned refs stop a skill from changing under us, and a scanner looks at what the
 
 ## What is actually in place today
 
-- **Configured refs.** `extensions/skills.ts` names a commit for each Git source (Ponytail v5.4.0 `4b36f09c…`, Matt Pocock skills v1.3.2 `d1478fcb…`) and an exact version for the npm source (`@playwright/cli@0.1.26`). These are the values pi-rc asks for.
+- **Configured refs (proposed, not on main).** The pins live in #14, which is unmerged: `extensions/skills.ts` there names a commit for each Git source (Ponytail v5.4.0 `4b36f09c…`, Matt Pocock skills v1.3.2 `d1478fcb…`) and an exact version for the npm source (`@playwright/cli@0.1.26`). On main today those sources are unpinned. Read these as pin intent, not as the current implementation and not as verification.
 - **What that does not prove.** #14 is still open and its migration does not yet guarantee that the installed checkout matches the configured ref. Treat a configured pin as intent, not as an enforced state, until that lands and is verified.
-- **npm.** The registry publishes `dist.integrity` (sha512) for `@playwright/cli@0.1.26` and a SLSA provenance attestation. Two separate facts follow: the registry checks the tarball's integrity on install, and an attestation is *published*. Neither means pi-rc verified anything. Verification would be a separate step, and the command the npm provenance documentation names is `npm audit signatures`. pi-rc does not run it, and no other verification command is documented here because none was executed.
+- **npm.** Two separate facts, neither of them verification by us. The registry publishes integrity metadata (`dist.integrity`, sha512) for `@playwright/cli@0.1.26` and a SLSA provenance attestation; the npm client checks the downloaded tarball against that integrity metadata during install. That is the client protecting itself against a corrupted download, not a claim about who built the package, and an available attestation is not proof that anything verified it locally. Verification would be a separate step, and the command the npm provenance documentation names is `npm audit signatures`. pi-rc does not run it, and no other verification command is documented here because none was executed.
 - **Content scanning.** SkillSpector (#5) inspects what a skill contains. It detects risky patterns; it cannot establish that a skill is safe, and it says nothing about who published it.
 
 ## What signing would add, and why it is not in scope now
@@ -31,7 +31,7 @@ If an upstream ever publishes verifiable artifacts, reuse [cosign](https://githu
 
 ## Recommendation
 
-Keep #11 open until #14's enforcement question is settled, then decide on scope. Do not build a verifier. The residual risk to state plainly: pi-rc names the revision it reviewed, but until #14's enforcement lands it cannot show that the installed copy matches it, cannot prove publisher identity, and does not verify even the npm attestation it knows exists. What it can do today is inspect content (#5).
+Keep #11 open until #14's enforcement question is settled, then decide on scope. Do not build a verifier. The residual risk to state plainly: #14 would have pi-rc name the revision it reviewed, but until that lands nothing shows the installed copy matches it, pi-rc cannot prove publisher identity, and it does not verify even the npm attestation it knows exists. Content inspection is itself only optional, unverified documentation (#19): no scanner is integrated, and no scan has been run.
 
 ## Not verified here
 
